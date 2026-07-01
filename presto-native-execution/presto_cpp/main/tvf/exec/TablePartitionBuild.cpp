@@ -180,7 +180,7 @@ void TablePartitionBuild::sortPartitions() {
   // the rows.
   sortedRows_.resize(numRows_);
   exec::RowContainerIterator iter;
-  data_->listRows(&iter, numRows_, sortedRows_.data());
+  data_->listRows(&iter, std::span<char*>(sortedRows_.data(), numRows_));
 
   exec::PrefixSort::sort(
       data_.get(), compareFlags_, prefixSortConfig_, pool_, sortedRows_);
