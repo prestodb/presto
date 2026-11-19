@@ -74,6 +74,9 @@ public class TestTypeSignature
                 "row(a bigint,b varchar)",
                 rowSignature(namedParameter("a", false, signature("bigint")), namedParameter("b", false, varchar())));
         assertRowSignature(
+                "row(\"a\"\"b\" bigint)",
+                rowSignature(namedParameter("a\"b", true, signature("bigint"))));
+        assertRowSignature(
                 "row(__a__ bigint,_b@_: _varchar)",
                 rowSignature(namedParameter("__a__", false, signature("bigint")), namedParameter("_b@_:", false, signature("_varchar"))));
         assertRowSignature(
@@ -172,6 +175,59 @@ public class TestTypeSignature
                 rowSignature(
                         namedParameter("time with time zone", true, signature("time with time zone")),
                         namedParameter("double", true, signature("double"))));
+        assertRowSignature(
+                "row(\"a)b\" bigint)",
+                rowSignature(namedParameter("a)b", true, signature("bigint"))));
+        assertRowSignature(
+                "array(row(\"a)b\" bigint))",
+                array(rowSignature(namedParameter("a)b", true, signature("bigint")))));
+        assertRowSignature(
+                "array(row(\"a(b\" bigint))",
+                array(rowSignature(namedParameter("a(b", true, signature("bigint")))));
+        assertRowSignature(
+                "array(row(\"a,b\" bigint))",
+                array(rowSignature(namedParameter("a,b", true, signature("bigint")))));
+        assertRowSignature(
+                "array(row(\"a<b\" bigint,\"c>d\" varchar))",
+                array(rowSignature(
+                        namedParameter("a<b", true, signature("bigint")),
+                        namedParameter("c>d", true, varchar()))));
+        assertRowSignature(
+                "array(row(\"a\"\")b\" bigint))",
+                array(rowSignature(namedParameter("a\")b", true, signature("bigint")))));
+        assertRowSignature(
+                "map(row(\"a,b\" bigint),row(\"c)d\" varchar))",
+                map(
+                        rowSignature(namedParameter("a,b", true, signature("bigint"))),
+                        rowSignature(namedParameter("c)d", true, varchar()))));
+        assertRowSignature(
+                "row(a row(\"a)b\" bigint))",
+                rowSignature(namedParameter("a", false, rowSignature(namedParameter("a)b", true, signature("bigint"))))));
+        assertRowSignature(
+                "row(\"outer\" row(\"a)b\" bigint))",
+                rowSignature(namedParameter("outer", true, rowSignature(namedParameter("a)b", true, signature("bigint"))))));
+        assertRowSignature(
+                "row(row(\"a)b\" bigint))",
+                rowSignature(unnamedParameter(rowSignature(namedParameter("a)b", true, signature("bigint"))))));
+        assertRowSignature(
+                "row(\"a)b\" row(\"c(d\" bigint,\"e,f\" varchar),g array(row(\"h)i\" double)))",
+                rowSignature(
+                        namedParameter("a)b", true, rowSignature(
+                                namedParameter("c(d", true, signature("bigint")),
+                                namedParameter("e,f", true, varchar()))),
+                        namedParameter("g", false, array(rowSignature(namedParameter("h)i", true, signature("double")))))));
+        assertRowSignature(
+                "row(a row(\"a\"\")b\" bigint),b varchar)",
+                rowSignature(
+                        namedParameter("a", false, rowSignature(namedParameter("a\")b", true, signature("bigint")))),
+                        namedParameter("b", false, varchar())));
+        assertRowSignature(
+                "array(row(\"bigintenum(x\" bigint,\"distincttype(y\" varchar))",
+                array(rowSignature(
+                        namedParameter("bigintenum(x", true, signature("bigint")),
+                        namedParameter("distincttype(y", true, varchar()))));
+        assertSignatureFail("array(row(\"a)b bigint))");
+        assertSignatureFail("row(a row(\"a)b bigint))");
 
         // allow spaces
         assertSignature(
@@ -300,6 +356,17 @@ public class TestTypeSignature
         assertEquals(createUnboundedVarcharType().getTypeSignature(), parseTypeSignature("varchar"));
         assertEquals(parseTypeSignature("varchar").hashCode(), createUnboundedVarcharType().getTypeSignature().hashCode());
         assertNotEquals(createUnboundedVarcharType().getTypeSignature(), parseTypeSignature("varchar(10)"));
+    }
+
+    @Test
+    public void testIsSimpleIdentifier()
+    {
+        for (String name : ImmutableList.of("a", "A", "_", "abc", "a1", "_1", "a_b", "a:b", "a@b", "Abc123:@_")) {
+            assertTrue(TypeSignature.isSimpleIdentifier(name), name);
+        }
+        for (String name : ImmutableList.of("", "1", "1a", "2021isda", ":a", "@a", "a b", "a-b", "a.b", "a\"b", "é", "aé", " a")) {
+            assertFalse(TypeSignature.isSimpleIdentifier(name), name);
+        }
     }
 
     @Test
