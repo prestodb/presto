@@ -65,6 +65,7 @@ import jakarta.inject.Inject;
 
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
@@ -255,6 +256,8 @@ public final class SystemSessionProperties
     public static final String INLINE_SQL_FUNCTIONS = "inline_sql_functions";
     public static final String REMOTE_FUNCTIONS_ENABLED = "remote_functions_enabled";
     public static final String RPC_FUNCTION_OPTIMIZER_ENABLED = "rpc_function_optimizer_enabled";
+    public static final String RPC_DEFERRED_POLL_TASK_COUNT = "rpc_deferred_poll_task_count";
+    public static final String RPC_DEFERRED_COLLECT_TASK_COUNT = "rpc_deferred_collect_task_count";
     public static final String RPC_STREAMING_MODE = "rpc_streaming_mode";
     public static final String RPC_DISPATCH_BATCH_SIZE = "rpc_dispatch_batch_size";
     // Coordinator-only: consumed at plan time by RpcExecutionPolicy. Only the resolved mode and
@@ -292,6 +295,8 @@ public final class SystemSessionProperties
     public static final String MATERIALIZED_VIEW_DEFAULT_REFRESH_TYPE = "materialized_view_default_refresh_type";
     public static final String MATERIALIZED_VIEW_STITCHING_STRATEGY = "materialized_view_stitching_strategy";
     public static final String MATERIALIZED_VIEW_INCREMENTAL_REFRESH_STRATEGY = "materialized_view_incremental_refresh_strategy";
+    public static final String MATERIALIZED_VIEW_ON_MATERIALIZED_VIEW_ENABLED = "materialized_view_on_materialized_view_enabled";
+    public static final String MATERIALIZED_VIEW_AGGREGATION_MERGE_STRATEGY_VALIDATION_ENABLED = "materialized_view_aggregation_merge_strategy_validation_enabled";
     public static final String AGGREGATION_IF_TO_FILTER_REWRITE_STRATEGY = "aggregation_if_to_filter_rewrite_strategy";
     public static final String JOINS_NOT_NULL_INFERENCE_STRATEGY = "joins_not_null_inference_strategy";
     public static final String RESOURCE_AWARE_SCHEDULING_STRATEGY = "resource_aware_scheduling_strategy";
@@ -1459,10 +1464,20 @@ public final class SystemSessionProperties
                         "Enable the RPC function optimizer that rewrites RPC function calls to use async RPCNode execution",
                         true,
                         false),
+                new PropertyMetadata<>(RPC_DEFERRED_POLL_TASK_COUNT,
+                        "Task count for the deferred RPC polling stage", INTEGER, Integer.class, 1, false,
+                        value -> validateIntegerValue(value, RPC_DEFERRED_POLL_TASK_COUNT, 1, false),
+                        value -> value),
+                new PropertyMetadata<>(RPC_DEFERRED_COLLECT_TASK_COUNT,
+                        "Task count for the deferred RPC collection stage; 0 uses the query's final hash partition count",
+                        INTEGER, Integer.class, 0, false,
+                        value -> validateIntegerValue(value, RPC_DEFERRED_COLLECT_TASK_COUNT, 0, false),
+                        value -> value),
                 new PropertyMetadata<>(
                         RPC_STREAMING_MODE,
                         format("Streaming mode for RPC function execution. Options are %s. "
                                         + "PER_ROW dispatches each row individually, BATCH accumulates rows and dispatches in batches, "
+                                        + "BATCH_DEFERRED uses separate submit, poll and collect stages for supported native Presto-on-Spark batch RPCs, "
                                         + "AUTOMATIC picks PER_ROW or BATCH from the estimated input row count (see rpc_batch_min_rows).",
                                 Stream.of(RPCNode.StreamingMode.values())
                                         .map(RPCNode.StreamingMode::name)
@@ -1471,7 +1486,7 @@ public final class SystemSessionProperties
                         RPCNode.StreamingMode.class,
                         RPCNode.StreamingMode.PER_ROW,
                         false,
-                        value -> RPCNode.StreamingMode.valueOf(((String) value).toUpperCase()),
+                        value -> RPCNode.StreamingMode.valueOf(((String) value).toUpperCase(Locale.ENGLISH)),
                         RPCNode.StreamingMode::name),
                 integerProperty(
                         RPC_DISPATCH_BATCH_SIZE,
@@ -1630,6 +1645,16 @@ public final class SystemSessionProperties
                         MATERIALIZED_VIEW_QUERY_REWRITE_COST_BASED_SELECTION_ENABLED,
                         "When enabled, collect all compatible MV candidates and defer selection to cost-based optimizer instead of using the first compatible MV",
                         featuresConfig.isMaterializedViewQueryRewriteCostBasedSelectionEnabled(),
+                        false),
+                booleanProperty(
+                        MATERIALIZED_VIEW_ON_MATERIALIZED_VIEW_ENABLED,
+                        "Experimental: allow CREATE MATERIALIZED VIEW to read from another materialized view, for rollup tiers",
+                        featuresConfig.isMaterializedViewOnMaterializedViewEnabled(),
+                        false),
+                booleanProperty(
+                        MATERIALIZED_VIEW_AGGREGATION_MERGE_STRATEGY_VALIDATION_ENABLED,
+                        "Validate that aggregates over materialized-view aggregate columns use registered merge strategies",
+                        featuresConfig.isMaterializedViewAggregationMergeStrategyValidationEnabled(),
                         false),
                 new PropertyMetadata<>(
                         LEGACY_MATERIALIZED_VIEWS,
@@ -3490,6 +3515,16 @@ public final class SystemSessionProperties
         return session.getSystemProperty(RPC_FUNCTION_OPTIMIZER_ENABLED, Boolean.class);
     }
 
+    public static int getRpcDeferredPollTaskCount(Session session)
+    {
+        return validateIntegerValue(session.getSystemProperty(RPC_DEFERRED_POLL_TASK_COUNT, Integer.class), RPC_DEFERRED_POLL_TASK_COUNT, 1, false);
+    }
+
+    public static int getRpcDeferredCollectTaskCount(Session session)
+    {
+        return validateIntegerValue(session.getSystemProperty(RPC_DEFERRED_COLLECT_TASK_COUNT, Integer.class), RPC_DEFERRED_COLLECT_TASK_COUNT, 0, false);
+    }
+
     public static RPCNode.StreamingMode getRpcStreamingMode(Session session)
     {
         return session.getSystemProperty(RPC_STREAMING_MODE, RPCNode.StreamingMode.class);
@@ -3593,6 +3628,16 @@ public final class SystemSessionProperties
     public static boolean isMaterializedViewDataConsistencyEnabled(Session session)
     {
         return session.getSystemProperty(MATERIALIZED_VIEW_DATA_CONSISTENCY_ENABLED, Boolean.class);
+    }
+
+    public static boolean isMaterializedViewOnMaterializedViewEnabled(Session session)
+    {
+        return session.getSystemProperty(MATERIALIZED_VIEW_ON_MATERIALIZED_VIEW_ENABLED, Boolean.class);
+    }
+
+    public static boolean isMaterializedViewAggregationMergeStrategyValidationEnabled(Session session)
+    {
+        return session.getSystemProperty(MATERIALIZED_VIEW_AGGREGATION_MERGE_STRATEGY_VALIDATION_ENABLED, Boolean.class);
     }
 
     public static boolean isMaterializedViewPartitionFilteringEnabled(Session session)

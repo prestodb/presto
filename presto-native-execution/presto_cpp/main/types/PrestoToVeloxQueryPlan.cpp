@@ -18,11 +18,13 @@
 #include "presto_cpp/main/properties/session/SessionProperties.h"
 #include "presto_cpp/main/types/PrestoTaskId.h"
 #include "presto_cpp/main/types/PrestoToVeloxQueryPlan.h"
+#include "presto_cpp/presto_protocol/core/presto_protocol_core.h"
 #include <folly/container/F14Map.h>
 #include <folly/container/F14Set.h>
 #include <folly/io/IOBuf.h>
 #include <velox/type/TypeUtil.h>
 #include <velox/type/Filter.h>
+#include "velox/connectors/hive/HiveConfig.h"
 #include "velox/core/QueryCtx.h"
 #include "velox/exec/HashPartitionFunction.h"
 #include "velox/exec/RoundRobinPartitionFunction.h"
@@ -1636,6 +1638,39 @@ folly::F14FastSet<std::string> toNotNullColumnNames(
   return notNullTargetTableColumnNames;
 }
 
+// Resolves the partition-overwrite behavior Velox requires on
+// HiveInsertTableHandle from the Hive session properties already carried
+// by 'queryCtx', mirroring HiveConfig::insertExistingPartitionsBehavior:
+// the session property wins and the default is kError. This copies the
+// behavior the legacy Velox constructor used to provide (leave the
+// behavior unset and let the writers read the session property): the value
+// is decided here, at handle-build time, and passed explicitly. The HiveConfig
+// is only the resolver: its connector config supplies the default, while
+// the session value comes from the connector session properties. A
+// catalog config file default is not consulted, matching how the value
+// arrives in a task request. Returns kError when there is no QueryCtx
+// (tests and sidecar conversion) or no session properties for the
+// catalog.
+connector::hive::HiveConfig::InsertExistingPartitionsBehavior
+resolveInsertExistingPartitionsBehavior(
+    const core::QueryCtx* queryCtx,
+    const std::string& connectorId) {
+  constexpr auto kDefaultBehavior =
+      connector::hive::HiveConfig::InsertExistingPartitionsBehavior::kError;
+  if (queryCtx == nullptr) {
+    return kDefaultBehavior;
+  }
+  const auto* sessionProperties =
+      queryCtx->connectorSessionProperties(connectorId);
+  if (sessionProperties == nullptr) {
+    return kDefaultBehavior;
+  }
+  const connector::hive::HiveConfig hiveConfig(
+      std::make_shared<config::ConfigBase>(
+          std::unordered_map<std::string, std::string>{}));
+  return hiveConfig.insertExistingPartitionsBehavior(sessionProperties);
+}
+
 } // namespace
 
 std::shared_ptr<const core::TableWriteNode>
@@ -1651,8 +1686,10 @@ VeloxQueryPlanConverterBase::toVeloxQueryPlan(
     connectorId = createHandle->handle.connectorId;
     auto& connector =
         getPrestoToVeloxConnector(createHandle->handle.connectorHandle->_type);
-    auto veloxHandle =
-        connector.toVeloxInsertTableHandle(createHandle.get(), typeParser_);
+    auto veloxHandle = connector.toVeloxInsertTableHandle(
+        createHandle.get(),
+        typeParser_,
+        resolveInsertExistingPartitionsBehavior(queryCtx_, connectorId));
     connectorInsertHandle = std::shared_ptr(std::move(veloxHandle));
   } else if (
       const auto insertHandle =
@@ -1661,8 +1698,10 @@ VeloxQueryPlanConverterBase::toVeloxQueryPlan(
     connectorId = insertHandle->handle.connectorId;
     auto& connector =
         getPrestoToVeloxConnector(insertHandle->handle.connectorHandle->_type);
-    auto veloxHandle =
-        connector.toVeloxInsertTableHandle(insertHandle.get(), typeParser_);
+    auto veloxHandle = connector.toVeloxInsertTableHandle(
+        insertHandle.get(),
+        typeParser_,
+        resolveInsertExistingPartitionsBehavior(queryCtx_, connectorId));
     connectorInsertHandle = std::shared_ptr(std::move(veloxHandle));
   }
 
@@ -2412,6 +2451,7 @@ VeloxQueryPlanConverterBase::toVeloxQueryPlan(
       sortOrders,
       rowNumberColumnName,
       node->maxRowCountPerPartition,
+      node->partial,
       toVeloxQueryPlan(node->source, tableWriteInfo, taskId));
 }
 
@@ -2501,6 +2541,12 @@ core::PlanNodePtr VeloxQueryPlanConverterBase::toVeloxQueryPlan(
     const std::shared_ptr<const protocol::RPCNode>& node,
     const std::shared_ptr<protocol::TableWriteInfo>& tableWriteInfo,
     const protocol::TaskId& taskId) {
+  VELOX_CHECK_NOT_NULL(node, "RPC plan node must not be null");
+  VELOX_USER_CHECK(
+      node->streamingMode == protocol::RPCNodeStreamingMode::PER_ROW ||
+          node->streamingMode == protocol::RPCNodeStreamingMode::BATCH,
+      "RPCNode requires a concrete PER_ROW or BATCH streaming mode; "
+      "resolve request modes before native execution");
   // Convert the single source.
   auto sourceNode = toVeloxQueryPlan(node->source, tableWriteInfo, taskId);
 
@@ -2560,8 +2606,13 @@ core::PlanNodePtr VeloxQueryPlanConverterBase::toVeloxQueryPlan(
   // (arg[3]) for robustness, in case the Java protocol path has issues.
   // The Java->protocol path for streamingMode can fail when the options
   // argument is wrapped in CAST, so we parse the options here as a fallback.
-  parseRpcOptions(
-      node->arguments, pool_, veloxStreamingMode, dispatchBatchSize);
+  const auto executionPhase = node->executionPhase
+      ? *node->executionPhase
+      : protocol::RPCNodeExecutionPhase::INLINE;
+  if (executionPhase == protocol::RPCNodeExecutionPhase::INLINE) {
+    parseRpcOptions(
+        node->arguments, pool_, veloxStreamingMode, dispatchBatchSize);
+  }
 
   // Build explicit output type: source columns + RPC result column.
   // Specified explicitly to support column pruning optimizations.
@@ -2606,14 +2657,31 @@ core::PlanNodePtr VeloxQueryPlanConverterBase::toVeloxQueryPlan(
   auto call = std::make_shared<core::CallTypedExpr>(
       resultType, std::move(callInputs), node->functionName);
 
-  return std::make_shared<core::RPCNode>(
+  const char* executionPhaseName{"INLINE"};
+  switch (executionPhase) {
+    case protocol::RPCNodeExecutionPhase::SUBMIT:
+      executionPhaseName = "SUBMIT";
+      break;
+    case protocol::RPCNodeExecutionPhase::POLL:
+      executionPhaseName = "POLL";
+      break;
+    case protocol::RPCNodeExecutionPhase::COLLECT:
+      executionPhaseName = "COLLECT";
+      break;
+    case protocol::RPCNodeExecutionPhase::INLINE:
+    default:
+      break;
+  }
+
+  return facebook::presto::detail::makeRpcPlanNode(
       node->id,
       sourceNode,
       std::move(call),
       node->outputVariable.name,
       std::move(outputType),
       veloxStreamingMode,
-      dispatchBatchSize);
+      dispatchBatchSize,
+      executionPhaseName);
 }
 
 core::PlanNodePtr VeloxQueryPlanConverterBase::toVeloxQueryPlan(
