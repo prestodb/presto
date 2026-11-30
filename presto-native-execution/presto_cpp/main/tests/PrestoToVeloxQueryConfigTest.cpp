@@ -359,11 +359,12 @@ TEST_F(PrestoToVeloxQueryConfigTest, sessionPropertiesOverrideSystemConfigs) {
 
       {.veloxConfigKey =
            core::QueryConfig::kHashProbeBloomFilterPushdownMaxSize,
-       .sessionPropertyKey = std::nullopt,
+       .sessionPropertyKey = std::make_optional<std::string>(
+           SessionProperties::kHashProbeBloomFilterPushdownMaxSize),
        .systemConfigKey =
            std::string(SystemConfig::kHashProbeBloomFilterPushdownMaxSize),
-       .sessionValue = "",
-       .differentSessionValue = "",
+       .sessionValue = "16777216",
+       .differentSessionValue = "1048576",
        .validator =
            [](const core::QueryConfig& config,
               const std::string& expectedValue) {

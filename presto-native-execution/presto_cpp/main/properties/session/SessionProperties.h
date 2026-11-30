@@ -100,6 +100,12 @@ class SessionProperties : public SessionPropertiesProvider {
 
   static constexpr const char* kMaxSpillBytes = "native_max_spill_bytes";
 
+  /// Maximum size in bytes of the Bloom filter that a hash join builds from its
+  /// build-side keys and pushes down to the probe-side table scan. 0 disables
+  /// the push-down.
+  static constexpr const char* kHashProbeBloomFilterPushdownMaxSize =
+      "native_hash_probe_bloom_filter_pushdown_max_size";
+
   /// Enable the adaptive per-tier RPC rate limiter on the native worker.
   static constexpr const char* kRpcRateLimiterAdaptiveEnabled =
       "native_rpc_ratelimiter_adaptive_enabled";
