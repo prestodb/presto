@@ -207,6 +207,18 @@ Native Execution only. Specifies the number of bits (N)
 used to calculate the spilling partition number for hash join and RowNumber operations.
 The partition number is determined as ``2`` raised to the power of N, defining how data is partitioned during the spill process.
 
+``native_hash_probe_bloom_filter_pushdown_max_size``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``bigint``
+* **Default value:** ``0``
+
+Native Execution only. Maximum size in bytes of the Bloom filter that a hash join
+builds from its build-side keys and pushes down to the probe-side table scan, so the
+scan can skip rows whose keys cannot match. ``0`` disables the push-down. Overrides
+the worker configuration property ``join.hash-probe-bloom-filter-pushdown-max-size``
+for the query.
+
 ``native_max_spill_bytes``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
 

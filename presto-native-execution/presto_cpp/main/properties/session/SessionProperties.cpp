@@ -167,6 +167,16 @@ SessionProperties::SessionProperties() {
       std::to_string(c.maxSpillBytes()));
 
   addSessionProperty(
+      kHashProbeBloomFilterPushdownMaxSize,
+      "Native Execution only. Maximum size in bytes of the Bloom filter that a "
+      "hash join builds from its build-side keys and pushes down to the "
+      "probe-side table scan. 0 disables the push-down.",
+      BIGINT(),
+      false,
+      QueryConfig::kHashProbeBloomFilterPushdownMaxSize,
+      std::to_string(c.hashProbeBloomFilterPushdownMaxSize()));
+
+  addSessionProperty(
       kRpcRateLimiterAdaptiveEnabled,
       "Native Execution only. Enable the adaptive per-tier RPC rate limiter "
       "(AIMD on the backend rate-limit/timeout overload signal).",

@@ -18,6 +18,7 @@ import com.facebook.presto.spi.session.PropertyMetadata;
 import com.facebook.presto.sql.analyzer.FeaturesConfig;
 import org.testng.annotations.Test;
 
+import static com.facebook.presto.sessionpropertyproviders.NativeWorkerSessionPropertyProvider.NATIVE_HASH_PROBE_BLOOM_FILTER_PUSHDOWN_MAX_SIZE;
 import static com.facebook.presto.sessionpropertyproviders.NativeWorkerSessionPropertyProvider.NATIVE_RPC_CONGESTION_ASYNC_GROWTH_MAX_WINDOW;
 import static com.facebook.presto.sessionpropertyproviders.NativeWorkerSessionPropertyProvider.NATIVE_RPC_CONGESTION_BATCH_START_WINDOW;
 import static com.facebook.presto.spi.StandardErrorCode.INVALID_SESSION_PROPERTY;
@@ -55,6 +56,24 @@ public class TestNativeWorkerSessionPropertyProvider
 
         assertEquals(property.decode(0L), 0L);
         assertEquals(property.decode(16L), 16L);
+
+        PrestoException exception = expectThrows(PrestoException.class, () -> property.decode(-1L));
+        assertEquals(exception.getErrorCode(), INVALID_SESSION_PROPERTY.toErrorCode());
+    }
+
+    @Test
+    public void testHashProbeBloomFilterPushdownMaxSizeValidation()
+    {
+        PropertyMetadata<?> property = new NativeWorkerSessionPropertyProvider(
+                new FeaturesConfig().setNativeExecutionEnabled(true))
+                .getSessionProperties().stream()
+                .filter(metadata -> metadata.getName().equals(NATIVE_HASH_PROBE_BLOOM_FILTER_PUSHDOWN_MAX_SIZE))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("Property is not registered"));
+
+        assertEquals(property.getDefaultValue(), 0L);
+        assertEquals(property.decode(0L), 0L);
+        assertEquals(property.decode(16777216L), 16777216L);
 
         PrestoException exception = expectThrows(PrestoException.class, () -> property.decode(-1L));
         assertEquals(exception.getErrorCode(), INVALID_SESSION_PROPERTY.toErrorCode());
