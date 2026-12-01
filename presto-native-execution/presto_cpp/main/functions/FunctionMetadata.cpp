@@ -24,8 +24,6 @@
 #include "velox/expression/SpecialFormRegistry.h"
 #include "velox/expression/rpc/AsyncRPCFunctionRegistry.h"
 #include "velox/functions/FunctionRegistry.h"
-#include "velox/functions/prestosql/types/TimeWithTimezoneType.h"
-#include "velox/functions/prestosql/types/TimestampWithTimeZoneType.h"
 
 using namespace facebook::velox;
 using namespace facebook::velox::exec;
@@ -341,16 +339,12 @@ void addRpcFunctionsMetadata(
 }
 
 // Adds 'at_timezone' registered as a special form, which the scalar registry
-// walk misses. The form decides each result type from its mode.
+// walk misses. The form lists its signatures, with result types for its mode,
+// and declares the determinism and null behavior.
 void addAtTimezoneSpecialFormMetadata(
     json& j,
     const std::optional<std::string>& catalog) {
   constexpr std::string_view kSuffix = ".at_timezone";
-  // Value types AT TIME ZONE accepts, each with a VARCHAR zone.
-  const std::vector<std::vector<TypePtr>> argTypesList = {
-      {TIMESTAMP_WITH_TIME_ZONE(), VARCHAR()},
-      {TIMESTAMP(), VARCHAR()},
-      {TIME_WITH_TIME_ZONE(), VARCHAR()}};
   for (const auto& name : specialFormRegistry().getSpecialFormNames()) {
     if (!name.ends_with(kSuffix)) {
       continue;
@@ -359,30 +353,23 @@ void addAtTimezoneSpecialFormMetadata(
     if (catalog.has_value() && parts[0] != catalog.value()) {
       continue;
     }
-    std::vector<FunctionSignaturePtr> signatures;
-    signatures.reserve(argTypesList.size());
-    for (const auto& argTypes : argTypesList) {
-      FunctionSignatureBuilder builder;
-      builder.returnType(
-          boost::algorithm::to_lower_copy(
-              resolveTypeForSpecialForm(name, argTypes)->toString()));
-      for (const auto& argType : argTypes) {
-        builder.argumentType(
-            boost::algorithm::to_lower_copy(argType->toString()));
-      }
-      signatures.push_back(builder.build());
-    }
-    std::vector<const FunctionSignature*> rawSignatures;
-    rawSignatures.reserve(signatures.size());
-    for (const auto& signature : signatures) {
-      rawSignatures.push_back(signature.get());
+    const auto* form = specialFormRegistry().getSpecialForm(name);
+    const auto formSignatures = form->signatures();
+    VELOX_CHECK(
+        formSignatures.complete,
+        "Special form {} must list all its signatures",
+        name);
+    std::vector<const FunctionSignature*> signatures;
+    signatures.reserve(formSignatures.signatures.size());
+    for (const auto& signature : formSignatures.signatures) {
+      signatures.push_back(signature.get());
     }
     j[parts[2]] = buildScalarMetadata(
         name,
         parts[1],
-        rawSignatures,
+        signatures,
         /*isRpcFunction=*/false,
-        VectorFunctionMetadata{});
+        form->metadata());
   }
 }
 
