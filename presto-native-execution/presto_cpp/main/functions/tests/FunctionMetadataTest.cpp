@@ -19,16 +19,12 @@
 #include "presto_cpp/main/functions/FunctionMetadata.h"
 #include "presto_cpp/main/functions/ScalarFunctionRegistration.h"
 #include "presto_cpp/main/types/tests/TestUtils.h"
-#include "velox/expression/FunctionCallToSpecialForm.h"
-#include "velox/expression/SpecialFormRegistry.h"
 #include "velox/expression/VectorFunction.h"
 #include "velox/expression/rpc/AsyncRPCFunctionRegistry.h"
 #include "velox/functions/Macros.h"
 #include "velox/functions/Registerer.h"
 #include "velox/functions/prestosql/aggregates/RegisterAggregateFunctions.h"
 #include "velox/functions/prestosql/registration/RegistrationFunctions.h"
-#include "velox/functions/prestosql/types/TimeWithTimezoneType.h"
-#include "velox/functions/prestosql/types/TimestampWithTimeZoneType.h"
 #include "velox/functions/prestosql/window/WindowFunctionsRegistration.h"
 
 using namespace facebook::velox;
@@ -64,43 +60,6 @@ class MixedNullBehaviorVectorFunction : public exec::VectorFunction {
       VectorPtr& /*result*/) const override {
     VELOX_UNREACHABLE();
   }
-};
-
-// Stands in for Velox's AT TIME ZONE special form, which has no scalar
-// registration. Result types follow 'ignoreTimeZoneLabel'. Publishing a
-// function never evaluates it.
-class AtTimezoneSpecialForm : public exec::FunctionCallToSpecialForm {
- public:
-  explicit AtTimezoneSpecialForm(bool ignoreTimeZoneLabel)
-      : ignoreTimeZoneLabel_{ignoreTimeZoneLabel} {}
-
-  TypePtr resolveType(const std::vector<TypePtr>& argTypes) override {
-    VELOX_CHECK_EQ(argTypes.size(), 2);
-    if (isTimeWithTimeZone(argTypes[0])) {
-      return argTypes[0];
-    }
-    if (ignoreTimeZoneLabel_) {
-      return TIMESTAMP();
-    }
-    return TIMESTAMP_WITH_TIME_ZONE();
-  }
-
-  exec::ExprPtr constructSpecialForm(
-      const TypePtr& /*type*/,
-      std::vector<exec::ExprPtr>&& /*compiledChildren*/,
-      bool /*trackCpuUsage*/,
-      const core::QueryConfig& /*config*/) override {
-    VELOX_UNREACHABLE();
-  }
-
-  // Deterministic with default null behavior, matching the values the
-  // metadata test expects for this stand-in form.
-  exec::VectorFunctionMetadata metadata() const override {
-    return exec::VectorFunctionMetadata{};
-  }
-
- private:
-  const bool ignoreTimeZoneLabel_;
 };
 
 } // namespace
@@ -167,15 +126,6 @@ class FunctionMetadataTest : public ::testing::Test {
         exec::VectorFunctionMetadataBuilder()
             .defaultNullBehavior(false)
             .build());
-
-    // AT TIME ZONE registered only as a special form, one catalog per mode.
-    exec::registerFunctionCallToSpecialForm(
-        "legacy_form.default.at_timezone",
-        std::make_unique<AtTimezoneSpecialForm>(
-            /*ignoreTimeZoneLabel=*/false));
-    exec::registerFunctionCallToSpecialForm(
-        "new_form.default.at_timezone",
-        std::make_unique<AtTimezoneSpecialForm>(/*ignoreTimeZoneLabel=*/true));
   }
 
   static void TearDownTestSuite() {
@@ -306,41 +256,22 @@ TEST_F(FunctionMetadataTest, mixedNullBehavior) {
   testFunction("test_mixed_null_behavior", "TestMixedNullBehavior.json", 2);
 }
 
+// Velox registers AT TIME ZONE only as a special form. The sidecar publishes
+// it from the form in both modes: result types from the form's type rules,
+// properties from its metadata().
 TEST_F(FunctionMetadataTest, atTimezone) {
-  assertFunctionReturnType(
-      functionMetadata_,
-      "at_timezone",
-      json::array({"timestamp", "varchar"}),
-      "timestamp with time zone");
-  assertFunctionReturnType(
-      functionMetadata_,
-      "at_timezone",
-      json::array({"timestamp with time zone", "varchar"}),
-      "timestamp with time zone");
-
-  const json sessionTimestampMetadata =
-      getFunctionsMetadata(std::string{kSessionTimestampPrefix}, "session");
-  assertFunctionReturnType(
-      sessionTimestampMetadata,
-      "at_timezone",
-      json::array({"timestamp", "varchar"}),
-      "timestamp");
-  assertFunctionReturnType(
-      sessionTimestampMetadata,
-      "at_timezone",
-      json::array({"timestamp with time zone", "varchar"}),
-      "timestamp");
-  EXPECT_FALSE(functionMetadata_.contains("at_timezone_convert"));
-  EXPECT_FALSE(sessionTimestampMetadata.contains("at_timezone_convert"));
-}
-
-TEST_F(FunctionMetadataTest, atTimezoneSpecialForm) {
-  for (const auto& [catalog, timestampResult] :
-       std::vector<std::pair<std::string, std::string>>{
-           {"legacy_form", "timestamp with time zone"},
-           {"new_form", "timestamp"}}) {
+  struct Mode {
+    std::string prefix;
+    std::string catalog;
+    std::string timestampResult;
+  };
+  for (const auto& [prefix, catalog, timestampResult] : std::vector<Mode>{
+           // Legacy mode keeps the time zone label.
+           {kPrestoDefaultPrefix, "presto", "timestamp with time zone"},
+           // Non-legacy mode drops it.
+           {std::string{kSessionTimestampPrefix}, "session", "timestamp"}}) {
     SCOPED_TRACE(catalog);
-    const json metadata = getFunctionsMetadata(kPrestoDefaultPrefix, catalog);
+    const json metadata = getFunctionsMetadata(prefix, catalog);
     ASSERT_TRUE(metadata.contains("at_timezone"));
     ASSERT_EQ(metadata.at("at_timezone").size(), 3);
     assertFunctionReturnType(
@@ -366,6 +297,7 @@ TEST_F(FunctionMetadataTest, atTimezoneSpecialForm) {
           signature["routineCharacteristics"]["nullCallClause"],
           "RETURNS_NULL_ON_NULL_INPUT");
     }
+    EXPECT_FALSE(metadata.contains("at_timezone_convert"));
   }
 }
 

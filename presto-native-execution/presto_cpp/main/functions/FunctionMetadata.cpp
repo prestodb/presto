@@ -341,7 +341,8 @@ void addRpcFunctionsMetadata(
 }
 
 // Adds 'at_timezone' registered as a special form, which the scalar registry
-// walk misses. The form decides each result type from its mode.
+// walk misses. The form decides each result type from its mode and declares
+// the determinism and null behavior.
 void addAtTimezoneSpecialFormMetadata(
     json& j,
     const std::optional<std::string>& catalog) {
@@ -359,13 +360,14 @@ void addAtTimezoneSpecialFormMetadata(
     if (catalog.has_value() && parts[0] != catalog.value()) {
       continue;
     }
+    auto* form = specialFormRegistry().getSpecialForm(name);
     std::vector<FunctionSignaturePtr> signatures;
     signatures.reserve(argTypesList.size());
     for (const auto& argTypes : argTypesList) {
       FunctionSignatureBuilder builder;
       builder.returnType(
           boost::algorithm::to_lower_copy(
-              resolveTypeForSpecialForm(name, argTypes)->toString()));
+              form->resolveType(argTypes)->toString()));
       for (const auto& argType : argTypes) {
         builder.argumentType(
             boost::algorithm::to_lower_copy(argType->toString()));
@@ -382,7 +384,7 @@ void addAtTimezoneSpecialFormMetadata(
         parts[1],
         rawSignatures,
         /*isRpcFunction=*/false,
-        VectorFunctionMetadata{});
+        form->metadata());
   }
 }
 
