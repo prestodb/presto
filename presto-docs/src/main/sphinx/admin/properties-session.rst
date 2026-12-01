@@ -233,10 +233,17 @@ deployment may install a custom ``RpcExecutionPolicy`` to enable stats-driven
 resolution.
 
 ``BATCH_DEFERRED`` separates batch RPC execution into submission, polling, and
-collection stages. It requires native Presto-on-Spark, a phase-capable native
-runtime, a registered backend planner, and ``rpc_function_optimizer_enabled``
-set to ``true``. Unsupported deferred requests fail during planning. Function
-options override the session default when selecting the execution mode.
+collection stages. It requires native Presto-on-Spark with Spark 3, a
+phase-capable native runtime, a registered backend planner, and
+``rpc_function_optimizer_enabled`` set to ``true``. Unsupported deferred
+requests fail during planning. Function options override the session default
+when selecting the execution mode.
+
+Submission output is indeterminate because backend job identifiers can change
+when a task runs again. Native Presto-on-Spark fails the query if a submission
+task or a task consuming its output needs to retry, preventing results from
+different attempts from being combined. Native ``BATCH_DEFERRED`` execution
+requires ``spark_adaptive_query_execution_enabled`` to be ``false``.
 
 ``rpc_deferred_poll_task_count``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
