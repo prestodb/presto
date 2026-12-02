@@ -19,6 +19,7 @@
 #include "presto_cpp/main/types/PrestoToVeloxExpr.h"
 #include "presto_cpp/presto_protocol/connector/hive/HiveConnectorProtocol.h"
 #include "presto_cpp/presto_protocol/connector/iceberg/IcebergConnectorProtocol.h"
+#include "presto_cpp/presto_protocol/core/presto_protocol_core.h"
 #include "velox/common/base/tests/GTestUtils.h"
 #include "velox/common/encode/Base64.h"
 #include "velox/connectors/hive/HiveConfig.h"
@@ -261,6 +262,48 @@ TEST_F(PrestoToVeloxConnectorTest, hiveLowercasesColumnNames) {
   EXPECT_EQ(dataColumnsType->size(), 2);
   EXPECT_EQ(dataColumnsType->nameOf(0), "mixedcasecol1");
   EXPECT_EQ(dataColumnsType->nameOf(1), "uppercasecol2");
+}
+
+TEST_F(PrestoToVeloxConnectorTest, toHiveTableHandleDbName) {
+  protocol::TupleDomain<protocol::Subfield> domainPredicate;
+  domainPredicate.domains =
+      std::make_shared<protocol::Map<protocol::Subfield, protocol::Domain>>();
+  const protocol::List<protocol::Column> dataColumns = createTestDataColumns();
+  protocol::TableHandle tableHandle;
+  tableHandle.connectorId = "hive";
+
+  EXPECT_EQ(
+      dynamic_cast<const connector::hive::HiveTableHandle&>(
+          *toHiveTableHandle(
+              domainPredicate,
+              createTrueConstant(),
+              "test_schema.test_table",
+              dataColumns,
+              /*indexColumns=*/{},
+              tableHandle,
+              /*columnHandles=*/{},
+              /*tableParameters=*/{},
+              *exprConverter_,
+              *typeParser_,
+              "test_schema"))
+          .dbName(),
+      "test_schema");
+
+  EXPECT_EQ(
+      dynamic_cast<const connector::hive::HiveTableHandle&>(
+          *toHiveTableHandle(
+              domainPredicate,
+              createTrueConstant(),
+              "test_schema.test_table",
+              dataColumns,
+              /*indexColumns=*/{},
+              tableHandle,
+              /*columnHandles=*/{},
+              /*tableParameters=*/{},
+              *exprConverter_,
+              *typeParser_))
+          .dbName(),
+      "");
 }
 
 namespace {
