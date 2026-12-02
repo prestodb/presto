@@ -255,6 +255,7 @@ import static com.facebook.airlift.configuration.ConfigBinder.configBinder;
 import static com.facebook.airlift.json.JsonBinder.jsonBinder;
 import static com.facebook.airlift.json.JsonCodecBinder.jsonCodecBinder;
 import static com.facebook.airlift.json.smile.SmileCodecBinder.smileCodecBinder;
+import static com.facebook.presto.spark.PrestoSparkSettingsRequirements.MAX_NATIVE_CONCURRENT_TASKS_PER_EXECUTOR;
 import static com.google.inject.multibindings.MapBinder.newMapBinder;
 import static com.google.inject.multibindings.Multibinder.newSetBinder;
 import static com.google.inject.multibindings.OptionalBinder.newOptionalBinder;
@@ -268,6 +269,8 @@ import static org.weakref.jmx.guice.ExportBinder.newExporter;
 public class PrestoSparkModule
         extends AbstractConfigurationAwareModule
 {
+    private static final int SCHEDULED_EXECUTOR_THREADS = 2 * MAX_NATIVE_CONCURRENT_TASKS_PER_EXECUTOR;
+
     private final SparkProcessType sparkProcessType;
     private final SqlParserOptions sqlParserOptions;
 
@@ -453,7 +456,8 @@ public class PrestoSparkModule
         binder.bind(Executor.class).toInstance(executor);
         binder.bind(ExecutorService.class).toInstance(executor);
         // Set the initial thread pool size to 1 (instead of 0) to avoid the thread pool hogging CPU due to JDK8 bug: https://bugs.openjdk.org/browse/JDK-8129861
-        binder.bind(ScheduledExecutorService.class).toInstance(newScheduledThreadPool(5, daemonThreadsNamed("presto-spark-scheduled-executor-%s")));
+        // Each running native task blocks one thread on its result fetch, so keep threads free for the other tasks' polls
+        binder.bind(ScheduledExecutorService.class).toInstance(newScheduledThreadPool(SCHEDULED_EXECUTOR_THREADS, daemonThreadsNamed("presto-spark-scheduled-executor-%s")));
 
         // task executor
         binder.bind(EmbedVersion.class).in(Scopes.SINGLETON);

@@ -19,16 +19,20 @@ import com.facebook.presto.connector.system.GlobalSystemConnector;
 import com.facebook.presto.execution.QueryManagerConfig;
 import com.facebook.presto.spi.PrestoException;
 import com.facebook.presto.sql.analyzer.FeaturesConfig;
+import com.google.common.annotations.VisibleForTesting;
 import org.apache.spark.SparkConf;
 import org.apache.spark.SparkContext;
 
 import java.util.concurrent.TimeUnit;
 
+import static com.facebook.presto.SystemSessionProperties.NATIVE_EXECUTION_PROCESS_REUSE_ENABLED;
 import static com.facebook.presto.SystemSessionProperties.getExchangeMaterializationStrategy;
 import static com.facebook.presto.SystemSessionProperties.getPartitioningProviderCatalog;
 import static com.facebook.presto.SystemSessionProperties.isDistributedSortEnabled;
 import static com.facebook.presto.SystemSessionProperties.isForceSingleNodeOutput;
 import static com.facebook.presto.SystemSessionProperties.isGroupedExecutionEnabled;
+import static com.facebook.presto.SystemSessionProperties.isNativeExecutionEnabled;
+import static com.facebook.presto.SystemSessionProperties.isNativeExecutionProcessReuseEnabled;
 import static com.facebook.presto.SystemSessionProperties.isRecoverableGroupedExecutionEnabled;
 import static com.facebook.presto.SystemSessionProperties.isRedistributeWrites;
 import static com.facebook.presto.SystemSessionProperties.isScaleWriters;
@@ -41,6 +45,8 @@ public class PrestoSparkSettingsRequirements
 {
     public static final String SPARK_TASK_CPUS_PROPERTY = "spark.task.cpus";
     public static final String SPARK_EXECUTOR_CORES_PROPERTY = "spark.executor.cores";
+    public static final String SPARK_NATIVE_CONCURRENT_TASKS_ENABLED_PROPERTY = "spark.presto.native-execution.concurrent-tasks-enabled";
+    public static final int MAX_NATIVE_CONCURRENT_TASKS_PER_EXECUTOR = 8;
     public static final String SPARK_DYNAMIC_ALLOCATION_MAX_EXECUTORS_CONFIG = "spark.dynamicAllocation.maxExecutors";
     public static final Duration MAX_TASK_ERROR_DURATION = new Duration(1, TimeUnit.MINUTES);
 
@@ -56,10 +62,11 @@ public class PrestoSparkSettingsRequirements
         verify(!isForceSingleNodeOutput(session), "force single node output is expected to be disabled");
 
         // verify Spark configuration
-        verifyExecutorConfiguration(sparkContext.conf());
+        verifyExecutorConfiguration(sparkContext.conf(), session);
     }
 
-    private static void verifyExecutorConfiguration(SparkConf sparkConf)
+    @VisibleForTesting
+    static void verifyExecutorConfiguration(SparkConf sparkConf, Session session)
     {
         String taskCpusString = sparkConf.get(SPARK_TASK_CPUS_PROPERTY, null);
         verify(taskCpusString != null, "%s must be set", SPARK_TASK_CPUS_PROPERTY);
@@ -67,6 +74,30 @@ public class PrestoSparkSettingsRequirements
         verify(executorCoresString != null, "%s must be set", SPARK_EXECUTOR_CORES_PROPERTY);
         int taskCpus = parseInt(taskCpusString);
         int executorCores = parseInt(executorCoresString);
+        if (sparkConf.getBoolean(SPARK_NATIVE_CONCURRENT_TASKS_ENABLED_PROPERTY, false)) {
+            verify(isNativeExecutionEnabled(session), "%s requires native execution", SPARK_NATIVE_CONCURRENT_TASKS_ENABLED_PROPERTY);
+            verify(
+                    isNativeExecutionProcessReuseEnabled(session),
+                    "%s requires %s",
+                    SPARK_NATIVE_CONCURRENT_TASKS_ENABLED_PROPERTY,
+                    NATIVE_EXECUTION_PROCESS_REUSE_ENABLED);
+            verify(
+                    taskCpus > 0 && executorCores % taskCpus == 0,
+                    "%s (%s) must divide %s (%s)",
+                    SPARK_TASK_CPUS_PROPERTY,
+                    taskCpus,
+                    SPARK_EXECUTOR_CORES_PROPERTY,
+                    executorCores);
+            verify(
+                    executorCores / taskCpus <= MAX_NATIVE_CONCURRENT_TASKS_PER_EXECUTOR,
+                    "%s (%s) / %s (%s) must be at most %s",
+                    SPARK_EXECUTOR_CORES_PROPERTY,
+                    executorCores,
+                    SPARK_TASK_CPUS_PROPERTY,
+                    taskCpus,
+                    MAX_NATIVE_CONCURRENT_TASKS_PER_EXECUTOR);
+            return;
+        }
         verify(
                 taskCpus == executorCores,
                 "%s (%s) must be equal to %s (%s)",
