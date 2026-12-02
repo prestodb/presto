@@ -105,6 +105,7 @@ public final class SystemSessionProperties
     public static final String JOIN_MAX_BROADCAST_TABLE_SIZE = "join_max_broadcast_table_size";
     public static final String RETRY_QUERY_WITH_HISTORY_BASED_OPTIMIZATION = "retry_query_with_history_based_optimization";
     public static final String SIZE_BASED_JOIN_DISTRIBUTION_TYPE = "size_based_join_distribution_type";
+    public static final String UNNEST_SOURCE_SIZE_FOR_JOIN_FLIP_ENABLED = "unnest_source_size_for_join_flip_enabled";
     public static final String DISTRIBUTED_JOIN = "distributed_join";
     public static final String DISTRIBUTED_INDEX_JOIN = "distributed_index_join";
     public static final String HASH_PARTITION_COUNT = "hash_partition_count";
@@ -525,6 +526,11 @@ public final class SystemSessionProperties
                         SIZE_BASED_JOIN_DISTRIBUTION_TYPE,
                         "Consider source table size when determining join distribution type when CBO fails",
                         featuresConfig.isSizeBasedJoinDistributionTypeEnabled(),
+                        false),
+                booleanProperty(
+                        UNNEST_SOURCE_SIZE_FOR_JOIN_FLIP_ENABLED,
+                        "When the size-based join check meets an un-estimated Unnest, use its source size as a lower bound",
+                        featuresConfig.isUnnestSourceSizeForJoinFlipEnabled(),
                         false),
                 booleanProperty(
                         CONFIDENCE_BASED_BROADCAST_ENABLED,
@@ -2635,6 +2641,11 @@ public final class SystemSessionProperties
     public static boolean isSizeBasedJoinDistributionTypeEnabled(Session session)
     {
         return session.getSystemProperty(SIZE_BASED_JOIN_DISTRIBUTION_TYPE, Boolean.class);
+    }
+
+    public static boolean isUnnestSourceSizeForJoinFlipEnabled(Session session)
+    {
+        return session.getSystemProperty(UNNEST_SOURCE_SIZE_FOR_JOIN_FLIP_ENABLED, Boolean.class);
     }
 
     public static boolean isDistributedIndexJoinEnabled(Session session)
