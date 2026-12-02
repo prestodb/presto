@@ -582,10 +582,10 @@ void MaterializedOutputBuffer::noMoreData() {
   state_ = State::kClosed;
 }
 
-void MaterializedOutputBuffer::abort() {
+bool MaterializedOutputBuffer::abort() {
   auto expected = State::kActive;
   if (!state_.compare_exchange_strong(expected, State::kAborted)) {
-    return;
+    return false;
   }
   auto releaseGuard = folly::makeGuard([this]() { pool_->release(); });
 
@@ -595,6 +595,11 @@ void MaterializedOutputBuffer::abort() {
   LOG(INFO)
       << "MaterializedOutputBuffer: calling writer noMoreData(false) [abort]";
   writer_->noMoreData(/*success=*/false);
+  return true;
+}
+
+bool MaterializedOutputBuffer::tryClaimStatsReport() noexcept {
+  return !statsReportClaimed_.exchange(true);
 }
 
 folly::F14FastMap<std::string, velox::RuntimeMetric>
