@@ -940,15 +940,27 @@ public abstract class AbstractTestQueries
                         "CROSS JOIN UNNEST(arr) AS t (a)",
                 "SELECT * FROM (VALUES (1), (2), (3))");
 
+        assertQuery(
+                "SELECT a, x FROM (VALUES (1, array[2, 2]), (2, array[]), (3, NULL)) t(a, arr) LEFT OUTER JOIN UNNEST(arr) AS u(x) ON true",
+                "VALUES (1, 2), (1, 2), (2, NULL), (3, NULL)");
+        assertQuery(
+                "SELECT a, x, n FROM (VALUES (1, array[5, 6]), (2, array[])) t(a, arr) LEFT JOIN UNNEST(arr) WITH ORDINALITY AS u(x, n) ON true",
+                "VALUES (1, 5, 1), (1, 6, 2), (2, NULL, NULL)");
+        assertQuery(
+                "SELECT a, x FROM (VALUES (1, array[2, 2]), (2, array[])) t(a, arr) INNER JOIN UNNEST(arr) AS u(x) ON true",
+                "VALUES (1, 2), (1, 2)");
+        assertQuery(
+                "SELECT a, x FROM (VALUES (1, array[2, 2]), (2, array[])) t(a, arr) RIGHT OUTER JOIN UNNEST(arr) AS u(x) ON true",
+                "VALUES (1, 2), (1, 2)");
+        assertQuery(
+                "SELECT a, x FROM (VALUES (1, array[2, 2]), (2, array[])) t(a, arr) FULL OUTER JOIN UNNEST(arr) AS u(x) ON true",
+                "VALUES (1, 2), (1, 2), (2, NULL)");
+        assertQuery(
+                "SELECT orderkey, x FROM orders LEFT JOIN UNNEST(IF(orderkey % 2 = 0, ARRAY[orderkey], ARRAY[])) AS u(x) ON true",
+                "SELECT orderkey, CASE WHEN orderkey % 2 = 0 THEN orderkey END FROM orders");
         assertQueryFails(
-                "SELECT * FROM (VALUES array[2, 2]) a(x) LEFT OUTER JOIN UNNEST(x) ON true",
-                "(?s)line .*: UNNEST on other than the right side of CROSS JOIN is not supported.*");
-        assertQueryFails(
-                "SELECT * FROM (VALUES array[2, 2]) a(x) RIGHT OUTER JOIN UNNEST(x) ON true",
-                "(?s)line .*: UNNEST on other than the right side of CROSS JOIN is not supported.*");
-        assertQueryFails(
-                "SELECT * FROM (VALUES array[2, 2]) a(x) FULL OUTER JOIN UNNEST(x) ON true",
-                "(?s)line .*: UNNEST on other than the right side of CROSS JOIN is not supported.*");
+                "SELECT * FROM (VALUES array[2, 2]) a(x) LEFT OUTER JOIN UNNEST(x) u(y) ON u.y = 2",
+                "(?s)line .*: UNNEST in conditional JOIN is not supported.*");
     }
 
     @Test
