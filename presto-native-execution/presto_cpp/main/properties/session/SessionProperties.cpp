@@ -177,6 +177,17 @@ SessionProperties::SessionProperties() {
       std::to_string(c.hashProbeBloomFilterPushdownMaxSize()));
 
   addSessionProperty(
+      kHashProbeStringDynamicFilterPushdownEnabled,
+      "Native Execution only. Whether a hash join pushes a dynamic filter on "
+      "VARCHAR and VARBINARY build-side keys down to the probe-side table "
+      "scan.",
+      BOOLEAN(),
+      false,
+      QueryConfig::kHashProbeStringDynamicFilterPushdownEnabled,
+      util::boolToLowerCaseString(
+          c.hashProbeStringDynamicFilterPushdownEnabled()));
+
+  addSessionProperty(
       kRpcRateLimiterAdaptiveEnabled,
       "Native Execution only. Enable the adaptive per-tier RPC rate limiter "
       "(AIMD on the backend rate-limit/timeout overload signal).",
