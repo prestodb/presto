@@ -37,6 +37,7 @@ public class NativeWorkerSessionPropertyProvider
         implements WorkerSessionPropertyProvider
 {
     public static final String NATIVE_CUDF_EXCHANGE_ENABLED = "native_cudf_exchange_enabled";
+    public static final String NATIVE_TASK_NO_PROGRESS_TIMEOUT_MS = "native_task_no_progress_timeout_ms";
     public static final String NATIVE_SIMPLIFIED_EXPRESSION_EVALUATION_ENABLED = "native_simplified_expression_evaluation_enabled";
     public static final String NATIVE_EXPRESSION_MAX_ARRAY_SIZE_IN_REDUCE = "native_expression_max_array_size_in_reduce";
     public static final String NATIVE_EXPRESSION_MAX_COMPILED_REGEXES = "native_expression_max_compiled_regexes";
@@ -118,6 +119,10 @@ public class NativeWorkerSessionPropertyProvider
     public static final String NATIVE_RPC_CONGESTION_ASYNC_GROWTH_MAX_WINDOW = "native_rpc_congestion_async_growth_max_window";
     public static final String NATIVE_RPC_CONGESTION_MAX_WINDOW = "native_rpc_congestion_max_window";
 
+    // Built-in default of the native worker's driver.cancel-tasks-with-stuck-operators-threshold-ms
+    // config, which applies when the session property is unset.
+    private static final long DEFAULT_NATIVE_TASK_NO_PROGRESS_TIMEOUT_MS = 40L * 60L * 1000L;
+
     private final List<PropertyMetadata<?>> sessionProperties;
 
     @Inject
@@ -132,6 +137,17 @@ public class NativeWorkerSessionPropertyProvider
                                 "different from setting it true, which fails the query on a worker without the transport.",
                         false,
                         !nativeExecution),
+                new PropertyMetadata<>(
+                        NATIVE_TASK_NO_PROGRESS_TIMEOUT_MS,
+                        "Presto-on-Spark only. Maximum time without task progress in milliseconds. " +
+                                "Zero disables the timeout. Defaults to the worker's " +
+                                "driver.cancel-tasks-with-stuck-operators-threshold-ms config.",
+                        BIGINT,
+                        Long.class,
+                        DEFAULT_NATIVE_TASK_NO_PROGRESS_TIMEOUT_MS,
+                        !nativeExecution,
+                        value -> validateNonNegativeLong(value, NATIVE_TASK_NO_PROGRESS_TIMEOUT_MS),
+                        object -> object),
                 booleanProperty(
                         NATIVE_SIMPLIFIED_EXPRESSION_EVALUATION_ENABLED,
                         "Native Execution only. Enable simplified path in expression evaluation",

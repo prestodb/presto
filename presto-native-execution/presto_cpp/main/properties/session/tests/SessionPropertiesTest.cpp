@@ -13,6 +13,7 @@
  */
 #include <gtest/gtest.h>
 
+#include "presto_cpp/main/common/Configs.h"
 #include "presto_cpp/main/properties/session/SessionProperties.h"
 #include "velox/core/QueryConfig.h"
 
@@ -21,8 +22,29 @@ using namespace facebook::velox;
 
 class SessionPropertiesTest : public testing::Test {};
 
+TEST_F(SessionPropertiesTest, taskNoProgressTimeoutDefaultsToWorkerConfig) {
+  const std::string workerTimeoutMs = "1260000";
+  std::unordered_map<std::string, std::string> workerConfig{
+      {std::string(
+           SystemConfig::kDriverCancelTasksWithStuckOperatorsThresholdMs),
+       workerTimeoutMs}};
+  SystemConfig::instance()->initialize(
+      std::make_unique<config::ConfigBase>(std::move(workerConfig)));
+
+  const SessionProperties sessionProperties;
+  for (const auto& property : sessionProperties.serialize()) {
+    if (property["name"] == SessionProperties::kTaskNoProgressTimeoutMs) {
+      EXPECT_EQ(property["defaultValue"], workerTimeoutMs);
+      return;
+    }
+  }
+  FAIL() << "Property is not registered";
+}
+
 TEST_F(SessionPropertiesTest, validateMapping) {
   const std::unordered_map<std::string, std::string> expectedMappings = {
+      {SessionProperties::kTaskNoProgressTimeoutMs,
+       SessionProperties::kTaskNoProgressTimeoutMs},
       {SessionProperties::kBroadcastFileDescriptorEnabled,
        SessionProperties::kBroadcastFileDescriptorEnabled},
       {SessionProperties::kCudfExchangeEnabled,
