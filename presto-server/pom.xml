@@ -75,7 +75,12 @@
                                     <executable>sh</executable>
                                     <arguments>
                                         <argument>-c</argument>
-                                        <argument>gzip -dc ${project.build.directory}/${project.artifactId}-${project.version}.tar.gz | zstd --ultra -22 -f -o ${project.build.directory}/${project.artifactId}-${project.version}.tar.zst</argument>
+                                        <argument>archive=${project.build.directory}/${project.artifactId}-${project.version}
+gzip -dc "$archive.tar.gz" > "$archive.tar" || exit 1
+zstd --ultra -22 -f "$archive.tar" -o "$archive.tar.zst"
+status=$?
+rm -f "$archive.tar"
+exit $status</argument>
                                     </arguments>
                                 </configuration>
                             </execution>
