@@ -130,6 +130,60 @@ public class TestRealSumIfWithDefaultAggregation
 
         Block[] blocks = new Block[] {conditions.build(), values.build(), defaults.build()};
 
-        testAggregation(null, blocks);
+        testAggregation(5 * DEFAULT_VALUE, blocks);
+    }
+
+    @Test
+    public void testFalseConditionWithNullValue()
+    {
+        BlockBuilder conditions = BOOLEAN.createBlockBuilder(null, 5);
+        BlockBuilder values = REAL.createBlockBuilder(null, 5);
+        BlockBuilder defaults = REAL.createBlockBuilder(null, 5);
+
+        for (int i = 0; i < 5; i++) {
+            BOOLEAN.writeBoolean(conditions, false);
+            values.appendNull();
+            REAL.writeLong(defaults, floatToRawIntBits(DEFAULT_VALUE));
+        }
+
+        Block[] blocks = new Block[] {conditions.build(), values.build(), defaults.build()};
+
+        testAggregation(5 * DEFAULT_VALUE, blocks);
+    }
+
+    @Test
+    public void testTrueConditionWithNullDefault()
+    {
+        BlockBuilder conditions = BOOLEAN.createBlockBuilder(null, 5);
+        BlockBuilder values = REAL.createBlockBuilder(null, 5);
+        BlockBuilder defaults = REAL.createBlockBuilder(null, 5);
+
+        for (int i = 0; i < 5; i++) {
+            BOOLEAN.writeBoolean(conditions, true);
+            REAL.writeLong(values, floatToRawIntBits((float) i));
+            defaults.appendNull();
+        }
+
+        Block[] blocks = new Block[] {conditions.build(), values.build(), defaults.build()};
+
+        testAggregation(10.0f, blocks);
+    }
+
+    @Test
+    public void testNullConditionWithNullValue()
+    {
+        BlockBuilder conditions = BOOLEAN.createBlockBuilder(null, 5);
+        BlockBuilder values = REAL.createBlockBuilder(null, 5);
+        BlockBuilder defaults = REAL.createBlockBuilder(null, 5);
+
+        for (int i = 0; i < 5; i++) {
+            conditions.appendNull();
+            values.appendNull();
+            REAL.writeLong(defaults, floatToRawIntBits(DEFAULT_VALUE));
+        }
+
+        Block[] blocks = new Block[] {conditions.build(), values.build(), defaults.build()};
+
+        testAggregation(5 * DEFAULT_VALUE, blocks);
     }
 }

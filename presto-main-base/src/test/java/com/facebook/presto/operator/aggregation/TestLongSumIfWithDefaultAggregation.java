@@ -129,6 +129,60 @@ public class TestLongSumIfWithDefaultAggregation
 
         Block[] blocks = new Block[] {conditions.build(), values.build(), defaults.build()};
 
-        testAggregation(null, blocks);
+        testAggregation(5 * DEFAULT_VALUE, blocks);
+    }
+
+    @Test
+    public void testFalseConditionWithNullValue()
+    {
+        BlockBuilder conditions = BOOLEAN.createBlockBuilder(null, 5);
+        BlockBuilder values = BIGINT.createBlockBuilder(null, 5);
+        BlockBuilder defaults = BIGINT.createBlockBuilder(null, 5);
+
+        for (int i = 0; i < 5; i++) {
+            BOOLEAN.writeBoolean(conditions, false);
+            values.appendNull();
+            BIGINT.writeLong(defaults, DEFAULT_VALUE);
+        }
+
+        Block[] blocks = new Block[] {conditions.build(), values.build(), defaults.build()};
+
+        testAggregation(5 * DEFAULT_VALUE, blocks);
+    }
+
+    @Test
+    public void testTrueConditionWithNullDefault()
+    {
+        BlockBuilder conditions = BOOLEAN.createBlockBuilder(null, 5);
+        BlockBuilder values = BIGINT.createBlockBuilder(null, 5);
+        BlockBuilder defaults = BIGINT.createBlockBuilder(null, 5);
+
+        for (int i = 0; i < 5; i++) {
+            BOOLEAN.writeBoolean(conditions, true);
+            BIGINT.writeLong(values, i);
+            defaults.appendNull();
+        }
+
+        Block[] blocks = new Block[] {conditions.build(), values.build(), defaults.build()};
+
+        testAggregation(10L, blocks);
+    }
+
+    @Test
+    public void testNullConditionWithNullValue()
+    {
+        BlockBuilder conditions = BOOLEAN.createBlockBuilder(null, 5);
+        BlockBuilder values = BIGINT.createBlockBuilder(null, 5);
+        BlockBuilder defaults = BIGINT.createBlockBuilder(null, 5);
+
+        for (int i = 0; i < 5; i++) {
+            conditions.appendNull();
+            values.appendNull();
+            BIGINT.writeLong(defaults, DEFAULT_VALUE);
+        }
+
+        Block[] blocks = new Block[] {conditions.build(), values.build(), defaults.build()};
+
+        testAggregation(5 * DEFAULT_VALUE, blocks);
     }
 }

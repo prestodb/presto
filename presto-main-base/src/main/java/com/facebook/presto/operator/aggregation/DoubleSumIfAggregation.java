@@ -13,16 +13,22 @@
  */
 package com.facebook.presto.operator.aggregation;
 
+import com.facebook.presto.common.block.Block;
 import com.facebook.presto.common.block.BlockBuilder;
 import com.facebook.presto.common.type.DoubleType;
 import com.facebook.presto.common.type.StandardTypes;
 import com.facebook.presto.operator.aggregation.state.NullableDoubleState;
 import com.facebook.presto.spi.function.AggregationFunction;
 import com.facebook.presto.spi.function.AggregationState;
+import com.facebook.presto.spi.function.BlockIndex;
+import com.facebook.presto.spi.function.BlockPosition;
 import com.facebook.presto.spi.function.CombineFunction;
 import com.facebook.presto.spi.function.InputFunction;
 import com.facebook.presto.spi.function.OutputFunction;
 import com.facebook.presto.spi.function.SqlType;
+
+import static com.facebook.presto.common.type.BooleanType.BOOLEAN;
+import static com.facebook.presto.common.type.DoubleType.DOUBLE;
 
 @AggregationFunction(value = "sum_if", isCalledOnNullInput = true)
 public final class DoubleSumIfAggregation
@@ -30,25 +36,47 @@ public final class DoubleSumIfAggregation
     private DoubleSumIfAggregation() {}
 
     @InputFunction
-    public static void input(@AggregationState NullableDoubleState state, @SqlType(StandardTypes.BOOLEAN) boolean value,
-                             @SqlType(StandardTypes.DOUBLE) double sum)
+    public static void input(
+            @AggregationState NullableDoubleState state,
+            @BlockPosition @SqlType(StandardTypes.BOOLEAN) @NullablePosition Block condition,
+            @BlockIndex int position,
+            @BlockPosition @SqlType(StandardTypes.DOUBLE) @NullablePosition Block value)
     {
-        if (value) {
-            state.setNull(false);
-            state.setDouble(state.getDouble() + sum);
+        if (condition.isNull(position) || !BOOLEAN.getBoolean(condition, position) || value.isNull(position)) {
+            return;
         }
+        addValue(state, DOUBLE.getDouble(value, position));
     }
 
     @InputFunction
-    public static void input(@AggregationState NullableDoubleState state, @SqlType(StandardTypes.BOOLEAN) boolean value,
-                             @SqlType(StandardTypes.DOUBLE) double sum, @SqlType(StandardTypes.DOUBLE) double defaultValue)
+    public static void input(
+            @AggregationState NullableDoubleState state,
+            @BlockPosition @SqlType(StandardTypes.BOOLEAN) @NullablePosition Block condition,
+            @BlockIndex int position,
+            @BlockPosition @SqlType(StandardTypes.DOUBLE) @NullablePosition Block value,
+            @BlockPosition @SqlType(StandardTypes.DOUBLE) @NullablePosition Block defaultValue)
     {
-        state.setNull(false);
-        if (value) {
-            state.setDouble(state.getDouble() + sum);
+        if (condition.isNull(position) || !BOOLEAN.getBoolean(condition, position)) {
+            if (defaultValue.isNull(position)) {
+                return;
+            }
+            addValue(state, DOUBLE.getDouble(defaultValue, position));
+            return;
+        }
+        if (value.isNull(position)) {
+            return;
+        }
+        addValue(state, DOUBLE.getDouble(value, position));
+    }
+
+    private static void addValue(NullableDoubleState state, double contribution)
+    {
+        if (state.isNull()) {
+            state.setNull(false);
+            state.setDouble(contribution);
         }
         else {
-            state.setDouble(state.getDouble() + defaultValue);
+            state.setDouble(state.getDouble() + contribution);
         }
     }
 

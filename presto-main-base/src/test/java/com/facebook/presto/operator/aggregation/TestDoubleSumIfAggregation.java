@@ -104,4 +104,20 @@ public class TestDoubleSumIfAggregation
 
         testAggregation(null, blocks);
     }
+
+    @Test
+    public void testAllConditionsNull()
+    {
+        BlockBuilder conditions = BOOLEAN.createBlockBuilder(null, 5);
+        BlockBuilder values = DOUBLE.createBlockBuilder(null, 5);
+
+        for (int i = 0; i < 5; i++) {
+            conditions.appendNull();
+            DOUBLE.writeDouble(values, i);
+        }
+
+        Block[] blocks = new Block[] {conditions.build(), values.build()};
+
+        testAggregation(null, blocks);
+    }
 }

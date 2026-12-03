@@ -129,6 +129,60 @@ public class TestDoubleSumIfWithDefaultAggregation
 
         Block[] blocks = new Block[] {conditions.build(), values.build(), defaults.build()};
 
-        testAggregation(null, blocks);
+        testAggregation(5 * DEFAULT_VALUE, blocks);
+    }
+
+    @Test
+    public void testFalseConditionWithNullValue()
+    {
+        BlockBuilder conditions = BOOLEAN.createBlockBuilder(null, 5);
+        BlockBuilder values = DOUBLE.createBlockBuilder(null, 5);
+        BlockBuilder defaults = DOUBLE.createBlockBuilder(null, 5);
+
+        for (int i = 0; i < 5; i++) {
+            BOOLEAN.writeBoolean(conditions, false);
+            values.appendNull();
+            DOUBLE.writeDouble(defaults, DEFAULT_VALUE);
+        }
+
+        Block[] blocks = new Block[] {conditions.build(), values.build(), defaults.build()};
+
+        testAggregation(5 * DEFAULT_VALUE, blocks);
+    }
+
+    @Test
+    public void testTrueConditionWithNullDefault()
+    {
+        BlockBuilder conditions = BOOLEAN.createBlockBuilder(null, 5);
+        BlockBuilder values = DOUBLE.createBlockBuilder(null, 5);
+        BlockBuilder defaults = DOUBLE.createBlockBuilder(null, 5);
+
+        for (int i = 0; i < 5; i++) {
+            BOOLEAN.writeBoolean(conditions, true);
+            DOUBLE.writeDouble(values, i);
+            defaults.appendNull();
+        }
+
+        Block[] blocks = new Block[] {conditions.build(), values.build(), defaults.build()};
+
+        testAggregation(10.0, blocks);
+    }
+
+    @Test
+    public void testNullConditionWithNullValue()
+    {
+        BlockBuilder conditions = BOOLEAN.createBlockBuilder(null, 5);
+        BlockBuilder values = DOUBLE.createBlockBuilder(null, 5);
+        BlockBuilder defaults = DOUBLE.createBlockBuilder(null, 5);
+
+        for (int i = 0; i < 5; i++) {
+            conditions.appendNull();
+            values.appendNull();
+            DOUBLE.writeDouble(defaults, DEFAULT_VALUE);
+        }
+
+        Block[] blocks = new Block[] {conditions.build(), values.build(), defaults.build()};
+
+        testAggregation(5 * DEFAULT_VALUE, blocks);
     }
 }

@@ -104,4 +104,20 @@ public class TestLongSumIfAggregation
 
         testAggregation(null, blocks);
     }
+
+    @Test
+    public void testAllConditionsNull()
+    {
+        BlockBuilder conditions = BOOLEAN.createBlockBuilder(null, 5);
+        BlockBuilder values = BIGINT.createBlockBuilder(null, 5);
+
+        for (int i = 0; i < 5; i++) {
+            conditions.appendNull();
+            BIGINT.writeLong(values, i);
+        }
+
+        Block[] blocks = new Block[] {conditions.build(), values.build()};
+
+        testAggregation(null, blocks);
+    }
 }

@@ -105,4 +105,20 @@ public class TestRealSumIfAggregation
 
         testAggregation(null, blocks);
     }
+
+    @Test
+    public void testAllConditionsNull()
+    {
+        BlockBuilder conditions = BOOLEAN.createBlockBuilder(null, 5);
+        BlockBuilder values = REAL.createBlockBuilder(null, 5);
+
+        for (int i = 0; i < 5; i++) {
+            conditions.appendNull();
+            REAL.writeLong(values, floatToRawIntBits((float) i));
+        }
+
+        Block[] blocks = new Block[] {conditions.build(), values.build()};
+
+        testAggregation(null, blocks);
+    }
 }
