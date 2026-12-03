@@ -53,6 +53,12 @@ class SessionProperties : public SessionPropertiesProvider {
   static bool isCudfExchangeAvailable(
       const velox::core::QueryCtx* queryCtx = nullptr);
 
+  /// Maximum time without task progress in Presto-on-Spark, in milliseconds.
+  /// Zero disables the timeout. Defaults to the worker's
+  /// driver.cancel-tasks-with-stuck-operators-threshold-ms config.
+  static constexpr const char* kTaskNoProgressTimeoutMs =
+      "native_task_no_progress_timeout_ms";
+
   /// Enable simplified path in expression evaluation.
   static constexpr const char* kExprEvalSimplified =
       "native_simplified_expression_evaluation_enabled";

@@ -21,12 +21,30 @@ import org.testng.annotations.Test;
 import static com.facebook.presto.sessionpropertyproviders.NativeWorkerSessionPropertyProvider.NATIVE_HASH_PROBE_BLOOM_FILTER_PUSHDOWN_MAX_SIZE;
 import static com.facebook.presto.sessionpropertyproviders.NativeWorkerSessionPropertyProvider.NATIVE_RPC_CONGESTION_ASYNC_GROWTH_MAX_WINDOW;
 import static com.facebook.presto.sessionpropertyproviders.NativeWorkerSessionPropertyProvider.NATIVE_RPC_CONGESTION_BATCH_START_WINDOW;
+import static com.facebook.presto.sessionpropertyproviders.NativeWorkerSessionPropertyProvider.NATIVE_TASK_NO_PROGRESS_TIMEOUT_MS;
 import static com.facebook.presto.spi.StandardErrorCode.INVALID_SESSION_PROPERTY;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.expectThrows;
 
 public class TestNativeWorkerSessionPropertyProvider
 {
+    @Test
+    public void testTaskNoProgressTimeoutValidation()
+    {
+        PropertyMetadata<?> property = new NativeWorkerSessionPropertyProvider(
+                new FeaturesConfig().setNativeExecutionEnabled(true))
+                .getSessionProperties().stream()
+                .filter(metadata -> metadata.getName().equals(NATIVE_TASK_NO_PROGRESS_TIMEOUT_MS))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("Property is not registered"));
+
+        assertEquals(property.decode(0L), 0L);
+        assertEquals(property.decode(3600000L), 3600000L);
+
+        PrestoException exception = expectThrows(PrestoException.class, () -> property.decode(-1L));
+        assertEquals(exception.getErrorCode(), INVALID_SESSION_PROPERTY.toErrorCode());
+    }
+
     @Test
     public void testRpcCongestionBatchStartWindowValidation()
     {
