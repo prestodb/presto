@@ -195,7 +195,7 @@ AbstractClasses:
       - { name: SortNode,                 key: .SortNode }
       - { name: OutputNode,               key: .OutputNode }
       - { name: ProjectNode,              key: .ProjectNode }
-      - { name: RowNumberNode,            key: com.facebook.presto.sql.planner.plan.RowNumberNode }
+      - { name: RowNumberNode,            key: .RowNumberNode }
       - { name: RemoteSourceNode,         key: com.facebook.presto.sql.planner.plan.RemoteSourceNode }
       - { name: SampleNode,               key: com.facebook.presto.sql.planner.plan.SampleNode }
       - { name: SemiJoinNode,             key: .SemiJoinNode }
@@ -283,7 +283,7 @@ JavaClasses:
   - presto-main-base/src/main/java/com/facebook/presto/sql/planner/plan/EnforceSingleRowNode.java
   - presto-main-base/src/main/java/com/facebook/presto/sql/planner/plan/ExchangeNode.java
   - presto-main-base/src/main/java/com/facebook/presto/sql/planner/plan/GroupIdNode.java
-  - presto-main-base/src/main/java/com/facebook/presto/sql/planner/plan/RowNumberNode.java
+  - presto-spi/src/main/java/com/facebook/presto/spi/plan/RowNumberNode.java
   - presto-main-base/src/main/java/com/facebook/presto/sql/planner/plan/SampleNode.java
   - presto-spi/src/main/java/com/facebook/presto/spi/plan/TopNRowNumberNode.java
   - presto-spi/src/main/java/com/facebook/presto/spi/plan/TableWriterNode.java
