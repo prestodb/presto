@@ -18,6 +18,7 @@
 #include <proxygen/httpserver/ResponseBuilder.h>
 #include <re2/re2.h>
 #include <wangle/ssl/SSLContextConfig.h>
+#include <functional>
 #include "presto_cpp/external/json/nlohmann/json.hpp"
 #include "presto_cpp/main/http/HttpConstants.h"
 #include "presto_cpp/main/http/HttpServerStartupOptions.h" // @manual
@@ -188,6 +189,13 @@ using EndpointRequestHandlerFactory = std::function<proxygen::RequestHandler*(
     proxygen::HTTPMessage* message,
     const std::vector<std::string>& args)>;
 
+/// Returns true if the server should serve a request, for example because it
+/// carries a token added by the sender's InternalRequestSigner. It sees every
+/// request on every listener, so it decides which endpoints, if any, need
+/// credentials. An exception counts as a rejection.
+using InternalRequestAuthenticator =
+    std::function<bool(const proxygen::HTTPMessage&)>;
+
 class EndPoint {
  public:
   EndPoint(
@@ -238,11 +246,24 @@ class DispatchingRequestHandlerFactory
       std::vector<std::unique_ptr<EndPoint>>>&
   endpoints() const;
 
+  /// Answers requests that 'authenticator' rejects, on any listener, with
+  /// 401 Unauthorized before they reach an endpoint.
+  void setInternalRequestAuthenticator(
+      InternalRequestAuthenticator authenticator) {
+    internalRequestAuthenticator_ = std::move(authenticator);
+  }
+
  private:
+  // Runs the internal request authenticator. An exception counts as a
+  // rejection.
+  bool isAuthenticated(const proxygen::HTTPMessage& message) const;
+
   std::unordered_map<
       proxygen::HTTPMethod,
       std::vector<std::unique_ptr<EndPoint>>>
       endpoints_;
+  // If set, checks every request on every listener before dispatch.
+  InternalRequestAuthenticator internalRequestAuthenticator_;
 };
 
 class HttpConfig {
@@ -372,6 +393,11 @@ class HttpServer {
       proxygen::HTTPMethod,
       std::vector<std::unique_ptr<EndPoint>>>
   endpoints() const;
+
+  /// Authenticates requests on every listener with 'authenticator' before
+  /// they reach an endpoint. Call before start().
+  void setInternalRequestAuthenticator(
+      InternalRequestAuthenticator authenticator);
 
  private:
   const std::unique_ptr<HttpConfig> httpConfig_;
