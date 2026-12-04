@@ -93,6 +93,12 @@ class AtTimezoneSpecialForm : public exec::FunctionCallToSpecialForm {
     VELOX_UNREACHABLE();
   }
 
+  // Deterministic with default null behavior, matching the values the
+  // metadata test expects for this stand-in form.
+  exec::VectorFunctionMetadata metadata() const override {
+    return exec::VectorFunctionMetadata{};
+  }
+
  private:
   const bool ignoreTimeZoneLabel_;
 };
