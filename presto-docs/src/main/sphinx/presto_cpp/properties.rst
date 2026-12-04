@@ -437,6 +437,19 @@ avoid exceeding memory limits for the query.
   spilling, but instead directly abort. It is only in effect when
   ``global-arbitration-enabled`` is ``true``.
 
+``shared-arbitrator.global-arbitration-abort-wait-time``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``string``
+* **Default value:** ``150s``
+
+  The max time one abort by global arbitration waits for queries whose
+  memory reclaim is running. A query is aborted only with its reclaim lock
+  held, and a running reclaim holds that lock while it spills. Global
+  arbitration skips such a query and tries the next one. Once it has waited
+  this long in total, it tries the rest without waiting. It is only in effect
+  when ``shared-arbitrator.global-arbitration-enabled`` is ``true``.
+
 ``shared-arbitrator.global-arbitration-without-spill``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

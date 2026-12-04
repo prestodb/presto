@@ -1274,6 +1274,8 @@ void PrestoServer::initializeVeloxMemory() {
          systemConfig->sharedArbitratorGlobalArbitrationMemoryReclaimPct()},
         {std::string(SharedArbitratorConfig::kGlobalArbitrationAbortTimeRatio),
          systemConfig->sharedArbitratorGlobalArbitrationAbortTimeRatio()},
+        {std::string(SharedArbitratorConfig::kGlobalArbitrationAbortWaitTime),
+         systemConfig->sharedArbitratorGlobalArbitrationAbortWaitTime()},
         {std::string(SharedArbitratorConfig::kGlobalArbitrationWithoutSpill),
          systemConfig->sharedArbitratorGlobalArbitrationWithoutSpill()}};
   }
