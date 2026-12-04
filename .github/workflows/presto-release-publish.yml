@@ -211,7 +211,7 @@ jobs:
           EOL
 
       - name: Build release artifacts
-        run: ./mvnw clean install -DskipTests
+        run: ./mvnw clean install -DskipTests -Dpresto.zstd.archive
 
       - name: Set up GPG key
         if: ${{ github.event.inputs.publish_maven == 'true' }}
@@ -239,6 +239,7 @@ jobs:
             -Dgpg.passphrase="$GPG_PASSPHRASE" \
             -Dmaven.wagon.http.retryHandler.count=8 \
             -DskipTests \
+            -Dpresto.zstd.archive \
             -DstagingProfileId="${{ secrets.MAVEN_STAGING_PROFILE_ID }}" \
             -DkeepStagingRepositoryOnFailure=true \
             -DkeepStagingRepositoryOnCloseRuleFailure=true \
@@ -258,6 +259,7 @@ jobs:
           retention-days: 7
           path: |
             presto-server/target/presto-server-*.tar.gz
+            presto-server/target/presto-server-*.tar.zst
             presto-docs/target/presto-docs-*.zip
             presto-cli/target/presto-cli-*-executable.jar
             presto-benchmark-driver/target/presto-benchmark-driver-*-executable.jar
