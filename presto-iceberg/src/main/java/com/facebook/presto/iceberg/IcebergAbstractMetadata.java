@@ -123,6 +123,7 @@ import org.apache.iceberg.ManifestFile;
 import org.apache.iceberg.ManifestFiles;
 import org.apache.iceberg.MetadataColumns;
 import org.apache.iceberg.MetricsConfig;
+import org.apache.iceberg.MetricsModes.MetricsMode;
 import org.apache.iceberg.MetricsModes.None;
 import org.apache.iceberg.OverwriteFiles;
 import org.apache.iceberg.PartitionField;
@@ -175,6 +176,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
 
@@ -1486,9 +1488,9 @@ public abstract class IcebergAbstractMetadata
     public TableStatisticsMetadata getStatisticsCollectionMetadata(ConnectorSession session, ConnectorTableMetadata tableMetadata)
     {
         Table table = getIcebergTable(session, tableMetadata.getTable());
-        MetricsConfig metricsConfig = MetricsConfig.forTable(table);
+        Function<String, MetricsMode> metricsModes = getColumnMetricsModes(session, table);
         Set<ColumnStatisticMetadata> columnStatistics = tableMetadata.getColumns().stream()
-                .filter(column -> !column.isHidden() && metricsConfig.columnMode(column.getName()) != None.get())
+                .filter(column -> !column.isHidden() && metricsModes.apply(column.getName()) != None.get())
                 .flatMap(meta -> getSupportedColumnStatistics(session, meta.getName(), meta.getType()).stream())
                 .collect(toImmutableSet());
 
@@ -1767,6 +1769,30 @@ public abstract class IcebergAbstractMetadata
     {
         return findTopLevelColumnIfPresent(schema, columnName)
                 .orElseThrow(() -> new PrestoException(COLUMN_NOT_FOUND, format("Column '%s' does not exist", columnName)));
+    }
+
+    /**
+     * Returns the Iceberg metrics mode for each engine column name of {@code table}.
+     *
+     * <p>{@link MetricsConfig} keys per-column modes by the exact Iceberg name, while the engine's column name is
+     * the Iceberg name passed through {@link #normalizeIdentifier}. The name is therefore resolved to the
+     * top-level field it came from: an exact match first, then the first field whose normalized name equals it.
+     * Comparing normalized names, rather than {@link String#equalsIgnoreCase}, also matches names whose
+     * lowercase form has a different length, such as one containing U+0130. A name that matches no field is
+     * looked up as given, which only matches a lowercase per-column property and otherwise yields the default mode.
+     */
+    protected Function<String, MetricsMode> getColumnMetricsModes(ConnectorSession session, Table table)
+    {
+        MetricsConfig metricsConfig = MetricsConfig.forTable(table);
+        Set<String> icebergNames = new HashSet<>();
+        Map<String, String> icebergNamesByNormalizedName = new HashMap<>();
+        for (NestedField column : table.schema().columns()) {
+            icebergNames.add(column.name());
+            icebergNamesByNormalizedName.putIfAbsent(normalizeIdentifier(session, column.name()), column.name());
+        }
+        return columnName -> metricsConfig.columnMode(icebergNames.contains(columnName)
+                ? columnName
+                : icebergNamesByNormalizedName.getOrDefault(columnName, columnName));
     }
 
     private static Optional<NestedField> findTopLevelColumnIfPresent(Schema schema, String columnName)

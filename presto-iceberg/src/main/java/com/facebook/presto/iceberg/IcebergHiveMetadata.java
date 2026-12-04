@@ -76,7 +76,7 @@ import org.apache.hadoop.fs.Path;
 import org.apache.iceberg.BaseMetastoreTableOperations;
 import org.apache.iceberg.BaseTable;
 import org.apache.iceberg.CatalogUtil;
-import org.apache.iceberg.MetricsConfig;
+import org.apache.iceberg.MetricsModes.MetricsMode;
 import org.apache.iceberg.MetricsModes.None;
 import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.Schema;
@@ -96,6 +96,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TimeZone;
+import java.util.function.Function;
 import java.util.stream.Stream;
 
 import static com.facebook.presto.hive.HiveStatisticsUtil.createPartitionStatistics;
@@ -676,10 +677,10 @@ public class IcebergHiveMetadata
 
     private Set<ColumnStatisticMetadata> getHiveSupportedColumnStatistics(ConnectorSession session, org.apache.iceberg.Table table, ConnectorTableMetadata tableMetadata)
     {
-        MetricsConfig metricsConfig = MetricsConfig.forTable(table);
+        Function<String, MetricsMode> metricsModes = getColumnMetricsModes(session, table);
         return tableMetadata.getColumns().stream()
                 .filter(column -> !column.isHidden())
-                .filter(column -> metricsConfig.columnMode(column.getName()) != None.get())
+                .filter(column -> metricsModes.apply(column.getName()) != None.get())
                 .flatMap(meta -> {
                     try {
                         return metastore.getSupportedColumnStatistics(getMetastoreContext(session), meta.getType())
