@@ -16,6 +16,7 @@ package com.facebook.presto.execution;
 import com.facebook.presto.Session;
 import com.facebook.presto.common.CatalogSchemaName;
 import com.facebook.presto.common.QualifiedObjectName;
+import com.facebook.presto.common.type.RowType;
 import com.facebook.presto.common.type.Type;
 import com.facebook.presto.common.type.TypeSignature;
 import com.facebook.presto.execution.warnings.WarningCollectorConfig;
@@ -27,15 +28,22 @@ import com.facebook.presto.metadata.FunctionAndTypeManager;
 import com.facebook.presto.spi.ColumnHandle;
 import com.facebook.presto.spi.ColumnMetadata;
 import com.facebook.presto.spi.ConnectorId;
+import com.facebook.presto.spi.ConnectorTableMetadata;
 import com.facebook.presto.spi.MaterializedViewDefinition;
+import com.facebook.presto.spi.SchemaTableName;
 import com.facebook.presto.spi.TableHandle;
+import com.facebook.presto.spi.TableMetadata;
 import com.facebook.presto.spi.TestingColumnHandle;
 import com.facebook.presto.spi.analyzer.MetadataResolver;
 import com.facebook.presto.spi.analyzer.ViewDefinition;
 import com.facebook.presto.spi.connector.ColumnPosition;
+import com.facebook.presto.spi.connector.ConnectorCapabilities;
+import com.facebook.presto.spi.derivedcolumns.DerivedColumnSpec;
 import com.facebook.presto.spi.security.AccessDeniedException;
 import com.facebook.presto.spi.security.AllowAllAccessControl;
 import com.facebook.presto.sql.analyzer.SemanticException;
+import com.facebook.presto.sql.parser.ParsingOptions;
+import com.facebook.presto.sql.parser.SqlParser;
 import com.facebook.presto.sql.tree.AddColumn;
 import com.facebook.presto.sql.tree.ColumnDefinition;
 import com.facebook.presto.sql.tree.ColumnPosition.After;
@@ -50,18 +58,24 @@ import com.facebook.presto.testing.TestingWarningCollectorConfig;
 import com.facebook.presto.transaction.TransactionManager;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static com.facebook.airlift.concurrent.MoreFutures.getFutureValue;
 import static com.facebook.presto.common.type.BigintType.BIGINT;
 import static com.facebook.presto.common.type.IntegerType.INTEGER;
+import static com.facebook.presto.common.type.VarcharType.VARCHAR;
 import static com.facebook.presto.metadata.FunctionAndTypeManager.createTestFunctionAndTypeManager;
+import static com.facebook.presto.spi.connector.ConnectorCapabilities.SUPPORTS_DERIVED_COLUMNS;
+import static com.facebook.presto.spi.derivedcolumns.DerivedColumnType.PERSISTENT;
 import static com.facebook.presto.sql.QueryUtil.identifier;
+import static com.facebook.presto.sql.parser.ParsingOptions.DecimalLiteralTreatment.AS_DECIMAL;
 import static com.facebook.presto.testing.TestingAccessControlManager.TestingPrivilegeType.ADD_COLUMN;
 import static com.facebook.presto.testing.TestingAccessControlManager.TestingPrivilegeType.ALTER_COLUMN;
 import static com.facebook.presto.testing.TestingAccessControlManager.privilege;
@@ -79,6 +93,19 @@ public class TestAddColumnTask
 {
     private static final String CATALOG_NAME = "catalog";
     private static final String TABLE_NAME = "test_table";
+    private static final SqlParser SQL_PARSER = new SqlParser();
+    // What the table metadata reports; s_lower and info_name are derived columns
+    private static final List<ColumnMetadata> TABLE_COLUMNS = ImmutableList.of(
+            ColumnMetadata.builder().setName("x").setType(BIGINT).build(),
+            ColumnMetadata.builder().setName("s").setType(VARCHAR).build(),
+            ColumnMetadata.builder().setName("info").setType(RowType.from(ImmutableList.of(RowType.field("name", VARCHAR)))).build(),
+            ColumnMetadata.builder().setName("hidden").setType(BIGINT).setHidden(true).build(),
+            ColumnMetadata.builder().setName("s_lower").setType(VARCHAR)
+                    .setDerivedColumnSpec(Optional.of(new DerivedColumnSpec(PERSISTENT, "lower(s)", "s_lower", 5, "varchar")))
+                    .build(),
+            ColumnMetadata.builder().setName("info_name").setType(VARCHAR)
+                    .setDerivedColumnSpec(Optional.of(new DerivedColumnSpec(PERSISTENT, "info.name", "info_name", 6, "varchar")))
+                    .build());
 
     private TransactionManager transactionManager;
     private Session testSession;
@@ -232,6 +259,49 @@ public class TestAddColumnTask
         assertTrue(metadata.receivedFieldIgnoreExisting);
     }
 
+    @Test
+    public void testAddDerivedColumn()
+    {
+        metadata.setConnectorCapabilities(SUPPORTS_DERIVED_COLUMNS);
+        execute("ALTER TABLE test_table ADD COLUMN s_upper VARCHAR AS upper(s)");
+
+        DerivedColumnSpec spec = metadata.getReceivedColumn().getDerivedColumnSpec().get();
+        assertEquals(spec.getDerivedColumnName(), "s_upper");
+        assertEquals(spec.getDerivedColumnExpression(), "\"upper\"(s)");
+    }
+
+    @Test(expectedExceptions = SemanticException.class, expectedExceptionsMessageRegExp = ".*Catalog 'catalog' does not support derived columns")
+    public void testAddDerivedColumnUnsupportedByConnector()
+    {
+        execute("ALTER TABLE test_table ADD COLUMN s_upper VARCHAR AS upper(s)");
+    }
+
+    @Test(expectedExceptions = SemanticException.class, expectedExceptionsMessageRegExp = ".*Derived column 's_upper': Column 'missing' cannot be resolved")
+    public void testAddDerivedColumnReferencingMissingColumn()
+    {
+        metadata.setConnectorCapabilities(SUPPORTS_DERIVED_COLUMNS);
+        execute("ALTER TABLE test_table ADD COLUMN s_upper VARCHAR AS upper(missing)");
+    }
+
+    @Test(expectedExceptions = SemanticException.class, expectedExceptionsMessageRegExp = ".*Derived column 's_upper': expression cannot reference derived column 's_lower'")
+    public void testAddDerivedColumnReferencingDerivedColumn()
+    {
+        metadata.setConnectorCapabilities(SUPPORTS_DERIVED_COLUMNS);
+        execute("ALTER TABLE test_table ADD COLUMN s_upper VARCHAR AS upper(s_lower)");
+    }
+
+    @Test(expectedExceptions = SemanticException.class, expectedExceptionsMessageRegExp = ".*Cannot alter nested fields of column 'info': derived column 'info_name' depends on it")
+    public void testAddFieldToColumnReferencedByDerivedColumn()
+    {
+        metadata.setConnectorCapabilities(SUPPORTS_DERIVED_COLUMNS);
+        execute("ALTER TABLE test_table ADD COLUMN info.score INTEGER");
+    }
+
+    private void execute(String sql)
+    {
+        execute((AddColumn) SQL_PARSER.createStatement(sql, ParsingOptions.builder().setDecimalLiteralTreatment(AS_DECIMAL).build()));
+    }
+
     private static AddColumn addColumn()
     {
         return new AddColumn(
@@ -268,6 +338,8 @@ public class TestAddColumnTask
         private final ColumnPropertyManager columnPropertyManager;
         private final ConnectorId catalogHandle;
         private final TableHandle tableHandle;
+        private Set<ConnectorCapabilities> connectorCapabilities = ImmutableSet.of();
+        private ColumnMetadata receivedColumn;
         private ColumnPosition receivedPosition;
         private List<String> receivedFieldParentPath;
         private String receivedFieldName;
@@ -285,12 +357,41 @@ public class TestAddColumnTask
         @Override
         public void addColumn(Session session, TableHandle tableHandle, ColumnMetadata column, ColumnPosition position)
         {
+            this.receivedColumn = column;
             this.receivedPosition = position;
+        }
+
+        public ColumnMetadata getReceivedColumn()
+        {
+            return receivedColumn;
         }
 
         public ColumnPosition getReceivedPosition()
         {
             return receivedPosition;
+        }
+
+        @Override
+        public TableMetadata getTableMetadata(Session session, TableHandle tableHandle)
+        {
+            return new TableMetadata(catalogHandle, new ConnectorTableMetadata(new SchemaTableName("schema", TABLE_NAME), TABLE_COLUMNS));
+        }
+
+        @Override
+        public Set<ConnectorCapabilities> getConnectorCapabilities(Session session, ConnectorId catalogName)
+        {
+            return connectorCapabilities;
+        }
+
+        public void setConnectorCapabilities(ConnectorCapabilities... connectorCapabilities)
+        {
+            this.connectorCapabilities = ImmutableSet.copyOf(connectorCapabilities);
+        }
+
+        @Override
+        public FunctionAndTypeManager getFunctionAndTypeManager()
+        {
+            return functionAndTypeManager;
         }
 
         @Override

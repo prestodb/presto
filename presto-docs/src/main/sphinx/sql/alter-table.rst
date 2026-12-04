@@ -46,6 +46,12 @@ column is placed in the table's column order. When neither clause is given, the 
 end. ``FIRST`` and ``AFTER`` require support from the connector; connectors that do not support them
 report an error. ``AFTER`` requires the named column to already exist.
 
+``ADD COLUMN`` with ``AS expression`` adds a derived column. The expression follows the same rules as
+in :doc:`create-table`. A column referenced by the expression of a derived column, cannot be dropped,
+renamed, or changed with ``SET DATA TYPE``, and nested fields cannot be added to or dropped from it, until
+that derived column itself is dropped. The type of a derived column itself can change, as long as its expression
+can still be coerced into the new type.
+
 When ``column_name`` contains a dot (for example ``info.email``), the column is added as a nested field
 inside the named ``ROW`` column. The optional clauses ``NOT NULL``, ``COMMENT``, ``DEFAULT``,
 ``GENERATED``/``AS``, ``WITH`` properties, and ``FIRST``/``AFTER`` do not apply to nested fields
