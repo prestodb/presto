@@ -79,6 +79,7 @@ public class RpcFunctionOptimizer
 {
     private static final ObjectMapper OBJECT_MAPPER = JsonMapper.builder()
             .enable(JsonReadFeature.ALLOW_UNESCAPED_CONTROL_CHARS)
+            .enable(JsonReadFeature.ALLOW_LEADING_ZEROS_FOR_NUMBERS)
             .build();
     private final Supplier<Set<String>> rpcFunctionNamesSupplier;
     // Nullable: when absent, the execution policy receives a NaN row estimate.
