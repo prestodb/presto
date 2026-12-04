@@ -87,6 +87,7 @@ public class FeaturesConfig
     private JoinDistributionType joinDistributionType = JoinDistributionType.AUTOMATIC;
     private DataSize joinMaxBroadcastTableSize = new DataSize(100, MEGABYTE);
     private boolean sizeBasedJoinDistributionTypeEnabled = true;
+    private boolean unnestSourceSizeForJoinFlipEnabled;
     private boolean colocatedJoinsEnabled = true;
     private boolean groupedExecutionEnabled = true;
     private boolean recoverableGroupedExecutionEnabled;
@@ -699,6 +700,19 @@ public class FeaturesConfig
     public boolean isSizeBasedJoinDistributionTypeEnabled()
     {
         return sizeBasedJoinDistributionTypeEnabled;
+    }
+
+    @Config("optimizer.unnest-source-size-for-join-flip-enabled")
+    @ConfigDescription("When the size-based join check meets an un-estimated Unnest, use its source size as a lower bound")
+    public FeaturesConfig setUnnestSourceSizeForJoinFlipEnabled(boolean unnestSourceSizeForJoinFlipEnabled)
+    {
+        this.unnestSourceSizeForJoinFlipEnabled = unnestSourceSizeForJoinFlipEnabled;
+        return this;
+    }
+
+    public boolean isUnnestSourceSizeForJoinFlipEnabled()
+    {
+        return unnestSourceSizeForJoinFlipEnabled;
     }
 
     public boolean isGroupedExecutionEnabled()
