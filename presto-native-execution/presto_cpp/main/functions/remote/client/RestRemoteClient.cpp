@@ -56,7 +56,7 @@ RestRemoteClient::RestRemoteClient(const std::string& url) : url_(url) {
 
 RestRemoteClient::~RestRemoteClient() {
   if (httpClient_) {
-    evbThread_->getEventBase()->runInEventBaseThreadAndWait(
+    evbThread_->getEventBaseKeepAlive()->runInEventBaseThreadAndWait(
         [client = std::move(httpClient_)]() mutable { client.reset(); });
   }
   evbThread_.reset();
