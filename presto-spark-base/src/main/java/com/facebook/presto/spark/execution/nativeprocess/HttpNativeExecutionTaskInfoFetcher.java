@@ -29,6 +29,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static com.google.common.base.Throwables.throwIfUnchecked;
 import static java.util.Objects.requireNonNull;
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
 
 /**
  * This class helps to fetch {@link TaskInfo} for a native task through HTTP communications with a Presto worker. Upon calling start(), object of this class will continuously poll
@@ -68,7 +69,7 @@ public class HttpNativeExecutionTaskInfoFetcher
     public void start()
     {
         scheduledFuture = updateScheduledExecutor.scheduleWithFixedDelay(
-                this::doGetTaskInfo, 0, (long) infoFetchInterval.getValue(), infoFetchInterval.getUnit());
+                this::doGetTaskInfo, 0, infoFetchInterval.toMillis(), MILLISECONDS);
     }
 
     public void stop()

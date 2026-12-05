@@ -74,6 +74,7 @@ import okio.Buffer;
 import okio.Timeout;
 import org.testng.annotations.AfterClass;
 import org.testng.annotations.BeforeClass;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 import java.io.IOException;
@@ -102,6 +103,7 @@ import static com.facebook.presto.execution.buffer.OutputBuffers.BufferType.PART
 import static com.facebook.presto.execution.buffer.OutputBuffers.createInitialEmptyOutputBuffers;
 import static com.facebook.presto.metadata.SessionPropertyManager.createTestingSessionPropertyManager;
 import static com.facebook.presto.spark.PrestoSparkSessionProperties.NATIVE_EXECUTION_COMPRESS_TASK_UPDATE_ENABLED;
+import static com.facebook.presto.spark.PrestoSparkSessionProperties.NATIVE_EXECUTION_TASK_INFO_UPDATE_INTERVAL;
 import static com.facebook.presto.spark.util.PrestoSparkUtils.deserializeZstdCompressed;
 import static com.facebook.presto.spi.StandardErrorCode.GENERIC_INTERNAL_ERROR;
 import static com.facebook.presto.testing.TestingSession.testSessionBuilder;
@@ -1071,6 +1073,69 @@ public class TestPrestoSparkHttpClient
             e.printStackTrace();
             fail();
         }
+    }
+
+    @DataProvider
+    public static Object[][] taskInfoUpdateIntervals()
+    {
+        return new Object[][] {{"50ms"}, {"0.05s"}};
+    }
+
+    @Test(timeOut = 60 * 1000, dataProvider = "taskInfoUpdateIntervals")
+    public void testNativeExecutionTaskObservesCompletionAtSessionInfoUpdateInterval(String taskInfoUpdateInterval)
+            throws InterruptedException
+    {
+        TaskId taskId = new TaskId("testid", 0, 0, 0, 0);
+        // The task update and the first info fetch see RUNNING, every later fetch sees FINISHED
+        AtomicInteger taskInfoRequestCount = new AtomicInteger();
+        TestingResponseManager.TestingTaskInfoResponseManager running = new TestingResponseManager.TestingTaskInfoResponseManager(TaskState.RUNNING);
+        TestingResponseManager.TestingTaskInfoResponseManager finished = new TestingResponseManager.TestingTaskInfoResponseManager(TaskState.FINISHED);
+        TestingResponseManager responseManager = new TestingResponseManager(taskId.toString(), new TestingResponseManager.TestingTaskInfoResponseManager()
+        {
+            @Override
+            public Response createTaskInfoResponse(int httpStatus, String taskId, Request request)
+            {
+                TestingResponseManager.TestingTaskInfoResponseManager state = taskInfoRequestCount.incrementAndGet() <= 2 ? running : finished;
+                return state.createTaskInfoResponse(httpStatus, taskId, request);
+            }
+        });
+        NativeExecutionTaskFactory taskFactory = new NativeExecutionTaskFactory(
+                new TestingOkHttpClient(scheduledExecutorService, responseManager),
+                scheduledExecutorService,
+                scheduledExecutorService,
+                TASK_INFO_JSON_CODEC,
+                PLAN_FRAGMENT_JSON_CODEC,
+                TASK_UPDATE_REQUEST_JSON_CODEC,
+                new TaskManagerConfig(),
+                new QueryManagerConfig());
+        Session session = testSessionBuilder(SESSION_PROPERTY_MANAGER)
+                .setSystemProperty(NATIVE_EXECUTION_TASK_INFO_UPDATE_INTERVAL, taskInfoUpdateInterval)
+                .build();
+        NativeExecutionTask task = taskFactory.createNativeExecutionTask(
+                session,
+                BASE_URI,
+                taskId,
+                createPlanFragment(),
+                new ArrayList<>(),
+                new TableWriteInfo(Optional.empty(), Optional.empty()),
+                Optional.empty(),
+                Optional.of("shuffle-write"),
+                false);
+
+        long startNanos = System.nanoTime();
+        assertFalse(task.start().getTaskStatus().getState().isDone());
+        long deadlineNanos = startNanos + TimeUnit.SECONDS.toNanos(10);
+        Object taskFinished = task.getTaskFinishedOrHasResult();
+        synchronized (taskFinished) {
+            while (!task.isTaskDone() && System.nanoTime() < deadlineNanos) {
+                taskFinished.wait(10);
+            }
+        }
+        long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+        task.stop(true);
+
+        assertTrue(task.isTaskDone());
+        assertThat(elapsedMillis).isLessThan(400);
     }
 
     private NativeExecutionProcess createNativeExecutionProcess(
