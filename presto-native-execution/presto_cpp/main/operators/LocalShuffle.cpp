@@ -407,6 +407,10 @@ void LocalShuffleWriter::collect(
     inProgressSizes_[partition] = 0;
   } else if (inProgressSizes_[partition] + rowSize >= buffer->capacity()) {
     writeBlock(partition);
+    if (rowSize > buffer->capacity()) {
+      buffer.reset();
+      buffer = velox::AlignedBuffer::allocate<char>(rowSize, pool_);
+    }
   }
   auto* rawBuffer = buffer->asMutable<char>();
   auto* writePos = rawBuffer + inProgressSizes_[partition];

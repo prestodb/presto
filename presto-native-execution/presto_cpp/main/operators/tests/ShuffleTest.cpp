@@ -12,6 +12,7 @@
  * limitations under the License.
  */
 #include <folly/Uri.h>
+#include <gmock/gmock.h>
 #include "folly/init/Init.h"
 
 #include <boost/algorithm/cxx11/iota.hpp>
@@ -28,6 +29,7 @@
 #include "presto_cpp/main/operators/tests/TestCursor.h"
 
 #include "velox/common/base/tests/GTestUtils.h"
+#include "velox/common/memory/Memory.h"
 #include "velox/common/testutil/TestValue.h"
 #include "velox/exec/Exchange.h"
 #include "velox/exec/InMemoryExchangeClient.h"
@@ -886,6 +888,58 @@ class ShuffleTest : public exec::test::OperatorTestBase {
     return makeRowVector(columns);
   }
 };
+
+TEST_F(ShuffleTest, laterRowLargerThanTheBuffer) {
+  for (bool sortedShuffle : {false, true}) {
+    for (const auto& [firstSize, secondSize] :
+         {std::pair{100'000, 140'000}, std::pair{700'000, 1'200'000}}) {
+      SCOPED_TRACE(sortedShuffle);
+      SCOPED_TRACE(
+          fmt::format("firstSize={}, secondSize={}", firstSize, secondSize));
+      auto rootPool = memory::memoryManager()->addRootPool("", 2 << 20);
+      auto writerPool = rootPool->addLeafChild("writer");
+      auto rootDirectory = exec::test::TempDirectoryPath::create();
+      auto writeInfo = LocalShuffleWriteInfo::deserialize(
+          localShuffleWriteInfo(rootDirectory->getPath(), 1, sortedShuffle));
+      LocalShuffleWriter writer(
+          writeInfo.rootPath,
+          writeInfo.queryId,
+          writeInfo.shuffleId,
+          writeInfo.numPartitions,
+          65'536,
+          sortedShuffle,
+          writerPool.get());
+      const std::string first(firstSize, 'a');
+      const std::string second(secondSize, 'b');
+      writer.collect(
+          0, sortedShuffle ? std::string_view{"a"} : std::string_view{}, first);
+      writer.collect(
+          0,
+          sortedShuffle ? std::string_view{"b"} : std::string_view{},
+          second);
+      writer.noMoreData(true);
+
+      auto reader = LocalPersistentShuffleFactory().createReader(
+          localShuffleReadInfo(rootDirectory->getPath(), 0, sortedShuffle),
+          0,
+          pool());
+      std::vector<std::string> rows;
+      while (true) {
+        auto batches = reader->next(1 << 20).get();
+        if (batches.empty()) {
+          break;
+        }
+        for (const auto& batch : batches) {
+          for (auto row : batch->rows()) {
+            rows.emplace_back(row);
+          }
+        }
+      }
+      EXPECT_THAT(rows, ElementsAre(first, second));
+      reader->noMoreData(true);
+    }
+  }
+}
 
 TEST_F(ShuffleTest, operators) {
   const std::string shuffleRootPath = tempDir_->getPath();
