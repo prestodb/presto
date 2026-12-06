@@ -61,9 +61,18 @@ Create the file ``coordinator/etc/config.properties`` with the following content
    discovery-server.enabled=true
    discovery.uri=http://localhost:8080
 
+   # Required properties for C++ native execution
+   native-execution-enabled=true
+   optimizer.optimize-hash-generation=false
+   regex-library=RE2J
+   use-alternative-function-signatures=true
+
 * ``coordinator=true``: Enables the coordinator mode.
 * ``discovery-server.enabled=true``: Designates the coordinator as the host for the worker discovery service.
-* ``http-server.http.port=8080S``: Start the HTTP server on port 8080 for the coordinator (and workers, if enabled).
+* ``http-server.http.port=8080``: Start the HTTP server on port 8080 for the coordinator (and workers, if enabled).
+
+The Native Execution properties in the configuration above are required for running Presto C++ workers.
+Without these properties, native c++ workers may not function correctly in certain scenarios. For details, see :ref:`presto_cpp/properties:Coordinator Properties`.
 
 3. Create the JVM Configuration File
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
