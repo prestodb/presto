@@ -111,9 +111,10 @@ public class PrestoNativeQueryRunnerUtils
     // Iceberg and Delta runners keep their own defaults and do not read these.
     private static final String STORAGE_FORMAT_PROPERTY = "storageFormat";
     private static final String ENABLE_CUDF_PROPERTY = "enableCudf";
-    // Written to the worker's config.properties as cudf.allow_cpu_fallback / cudf.allowed_cpu_operators.
+    // Written to the worker's config.properties as cudf.allow_cpu_fallback.
     private static final String CUDF_ALLOW_CPU_FALLBACK_PROPERTY = "cudfAllowCpuFallback";
-    private static final String CUDF_ALLOWED_CPU_OPERATORS_PROPERTY = "cudfAllowedCpuOperators";
+    // Written to the worker's config.properties as plugin.dir; the directory is mounted into a containerized worker.
+    private static final String PLUGIN_DIRECTORY_PROPERTY = "pluginDirectory";
     private static final String SYMLINK_FOLDER = "symlink_tables_manifests";
     private static final PrincipalPrivileges PRINCIPAL_PRIVILEGES = new PrincipalPrivileges(ImmutableMultimap.of(), ImmutableMultimap.of());
     private static final ErrorCode CREATE_ERROR_CODE = new ErrorCode(123, "CREATE_ERROR_CODE", INTERNAL_ERROR);
@@ -195,6 +196,7 @@ public class PrestoNativeQueryRunnerUtils
                 if (parseBoolean(getProperty(ENABLE_CUDF_PROPERTY).orElse("false"))) {
                     setEnableCudf(true);
                 }
+                this.pluginDirectory = getProperty(PLUGIN_DIRECTORY_PROPERTY);
             }
             else {
                 this.extraProperties.putAll(ImmutableMap.of(
@@ -790,10 +792,9 @@ public class PrestoNativeQueryRunnerUtils
         private boolean enableSsdCache;
         private boolean implicitCastCharNToVarchar;
         private boolean enableCudf;
-        // Only written when enableCudf is set. Defaulted from system properties so every
-        // connector's query runner picks them up without threading new parameters through.
+        // Only written when enableCudf is set. Defaulted from a system property so every
+        // connector's query runner picks it up without threading a new parameter through.
         private Optional<Boolean> cudfAllowCpuFallback = getProperty(CUDF_ALLOW_CPU_FALLBACK_PROPERTY).map(Boolean::parseBoolean);
-        private Optional<String> cudfAllowedCpuOperators = getProperty(CUDF_ALLOWED_CPU_OPERATORS_PROPERTY);
         private Optional<String> workerImage = Optional.empty();
         private Path dataDirectory;
 
@@ -879,23 +880,11 @@ public class PrestoNativeQueryRunnerUtils
 
         /**
          * Whether the cuDF worker may run an operator on the CPU when it has no GPU implementation.
-         * {@code false} is "strict mode": such an operator fails the query instead, except for the
-         * operators named by {@link #setCudfAllowedCpuOperators}.
+         * {@code false} is "strict mode": such an operator fails the query instead.
          */
         public ExternalWorkerLauncherBuilder setCudfAllowCpuFallback(boolean cudfAllowCpuFallback)
         {
             this.cudfAllowCpuFallback = Optional.of(cudfAllowCpuFallback);
-            return this;
-        }
-
-        /**
-         * Comma-separated Velox operator types (e.g. {@code Exchange,MergeExchange}) the deployment
-         * intentionally runs on the CPU. Exempt from strict mode and reported by the worker as
-         * {@code cudfCpuAllowlisted} rather than {@code cudfCpuFallback}.
-         */
-        public ExternalWorkerLauncherBuilder setCudfAllowedCpuOperators(String cudfAllowedCpuOperators)
-        {
-            this.cudfAllowedCpuOperators = Optional.of(cudfAllowedCpuOperators);
             return this;
         }
 
@@ -1001,9 +990,6 @@ public class PrestoNativeQueryRunnerUtils
                                 "cudf.debug_enabled=true", configProperties);
                         if (cudfAllowCpuFallback.isPresent()) {
                             configProperties = format("%s%ncudf.allow_cpu_fallback=%s", configProperties, cudfAllowCpuFallback.get());
-                        }
-                        if (cudfAllowedCpuOperators.isPresent()) {
-                            configProperties = format("%s%ncudf.allowed_cpu_operators=%s", configProperties, cudfAllowedCpuOperators.get());
                         }
                     }
 
