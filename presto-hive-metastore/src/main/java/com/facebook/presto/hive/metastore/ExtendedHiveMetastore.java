@@ -122,6 +122,25 @@ public interface ExtendedHiveMetastore
             String tableName,
             Map<Column, Domain> partitionPredicates);
 
+    /**
+     * Optionally returns the partition names holding the minimum and/or maximum non-null
+     * values for each requested partition column under {@code partitionPredicates}, allowing
+     * indexed metastore backends to answer partition-key {@code MIN}/{@code MAX} queries
+     * without enumerating all partition names.
+     *
+     * <p>Providers must only return bounds when all matching partitions satisfy the expected
+     * typed partition-key ordering and validation rules; otherwise return {@link Optional#empty()}.
+     */
+    default Optional<Map<String, PartitionColumnExtrema>> getPartitionColumnExtrema(
+            MetastoreContext metastoreContext,
+            String databaseName,
+            String tableName,
+            List<String> columnNames,
+            Map<Column, Domain> partitionPredicates)
+    {
+        return Optional.empty();
+    }
+
     Map<String, Optional<Partition>> getPartitionsByNames(MetastoreContext metastoreContext, String databaseName, String tableName, List<PartitionNameWithVersion> partitionNames);
 
     MetastoreOperationResult addPartitions(MetastoreContext metastoreContext, String databaseName, String tableName, List<PartitionWithStatistics> partitions);

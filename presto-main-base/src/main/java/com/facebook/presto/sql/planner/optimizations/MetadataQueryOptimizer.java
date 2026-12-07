@@ -17,6 +17,7 @@ import com.facebook.presto.Session;
 import com.facebook.presto.SystemSessionProperties;
 import com.facebook.presto.common.CatalogSchemaName;
 import com.facebook.presto.common.QualifiedObjectName;
+import com.facebook.presto.common.predicate.Domain;
 import com.facebook.presto.common.predicate.NullableValue;
 import com.facebook.presto.common.predicate.TupleDomain;
 import com.facebook.presto.common.predicate.TupleDomain.ColumnDomain;
@@ -43,14 +44,18 @@ import com.facebook.presto.spi.plan.SortNode;
 import com.facebook.presto.spi.plan.TableScanNode;
 import com.facebook.presto.spi.plan.ValuesNode;
 import com.facebook.presto.spi.relation.ConstantExpression;
+import com.facebook.presto.spi.relation.DomainTranslator;
 import com.facebook.presto.spi.relation.RowExpression;
 import com.facebook.presto.spi.relation.VariableReferenceExpression;
+import com.facebook.presto.spi.statistics.PartitionColumnBounds;
 import com.facebook.presto.spi.statistics.TableStatistics;
 import com.facebook.presto.sql.expressions.ExpressionOptimizerManager;
 import com.facebook.presto.sql.planner.TypeProvider;
 import com.facebook.presto.sql.planner.VariablesExtractor;
+import com.facebook.presto.sql.planner.plan.InternalPlanVisitor;
 import com.facebook.presto.sql.planner.plan.SimplePlanRewriter;
 import com.facebook.presto.sql.relational.RowExpressionDeterminismEvaluator;
+import com.facebook.presto.sql.relational.RowExpressionDomainTranslator;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
@@ -63,13 +68,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 
+import static com.facebook.presto.expressions.LogicalRowExpressions.TRUE_CONSTANT;
 import static com.facebook.presto.spi.plan.ProjectNode.Locality.LOCAL;
 import static com.facebook.presto.spi.relation.ExpressionOptimizer.Level.EVALUATED;
 import static com.facebook.presto.sql.relational.Expressions.call;
 import static com.facebook.presto.sql.relational.Expressions.constant;
 import static com.google.common.base.Verify.verify;
 import static com.google.common.collect.ImmutableList.toImmutableList;
+import static com.google.common.collect.ImmutableMap.toImmutableMap;
 import static com.google.common.collect.MoreCollectors.onlyElement;
 import static java.util.Objects.requireNonNull;
 
@@ -84,11 +92,23 @@ public class MetadataQueryOptimizer
     private final Map<QualifiedObjectName, QualifiedObjectName> aggregationScalarMapping;
     private final Metadata metadata;
     private final ExpressionOptimizerManager expressionOptimizerManager;
+    private final boolean partitionBoundsOnly;
 
     public MetadataQueryOptimizer(Metadata metadata, ExpressionOptimizerManager expressionOptimizerManager)
     {
+        this(metadata, expressionOptimizerManager, false);
+    }
+
+    public static MetadataQueryOptimizer partitionBoundsOnly(Metadata metadata, ExpressionOptimizerManager expressionOptimizerManager)
+    {
+        return new MetadataQueryOptimizer(metadata, expressionOptimizerManager, true);
+    }
+
+    private MetadataQueryOptimizer(Metadata metadata, ExpressionOptimizerManager expressionOptimizerManager, boolean partitionBoundsOnly)
+    {
         this.metadata = requireNonNull(metadata, "metadata is null");
         this.expressionOptimizerManager = requireNonNull(expressionOptimizerManager, "expressionOptimizerManager is null");
+        this.partitionBoundsOnly = partitionBoundsOnly;
 
         CatalogSchemaName defaultNamespace = metadata.getFunctionAndTypeManager().getDefaultNamespace();
         this.allowedFunctions = ImmutableSet.of(
@@ -108,7 +128,7 @@ public class MetadataQueryOptimizer
         if (!SystemSessionProperties.isOptimizeMetadataQueries(session) && !SystemSessionProperties.isOptimizeMetadataQueriesIgnoreStats(session)) {
             return PlanOptimizerResult.optimizerResult(plan, false);
         }
-        Optimizer optimizer = new Optimizer(session, metadata, idAllocator, expressionOptimizerManager);
+        Optimizer optimizer = new Optimizer(session, metadata, idAllocator, expressionOptimizerManager, partitionBoundsOnly);
         PlanNode rewrittenPlan = SimplePlanRewriter.rewriteWith(optimizer, plan, null);
         return PlanOptimizerResult.optimizerResult(rewrittenPlan, optimizer.isPlanChanged());
     }
@@ -132,11 +152,17 @@ public class MetadataQueryOptimizer
         private final RowExpressionDeterminismEvaluator determinismEvaluator;
         private final boolean ignoreMetadataStats;
         private final int metastoreCallNumThreshold;
+        private final boolean partitionBoundsOnly;
         private boolean planChanged;
         private final MetadataQueryOptimizer metadataQueryOptimizer;
         private final ExpressionOptimizerManager expressionOptimizerManager;
 
-        private Optimizer(Session session, Metadata metadata, PlanNodeIdAllocator idAllocator, ExpressionOptimizerManager expressionOptimizerManager)
+        private Optimizer(
+                Session session,
+                Metadata metadata,
+                PlanNodeIdAllocator idAllocator,
+                ExpressionOptimizerManager expressionOptimizerManager,
+                boolean partitionBoundsOnly)
         {
             this.session = session;
             this.metadata = metadata;
@@ -144,6 +170,7 @@ public class MetadataQueryOptimizer
             this.determinismEvaluator = new RowExpressionDeterminismEvaluator(metadata);
             this.ignoreMetadataStats = SystemSessionProperties.isOptimizeMetadataQueriesIgnoreStats(session);
             this.metastoreCallNumThreshold = SystemSessionProperties.getOptimizeMetadataQueriesCallThreshold(session);
+            this.partitionBoundsOnly = partitionBoundsOnly;
             this.metadataQueryOptimizer = new MetadataQueryOptimizer(metadata, expressionOptimizerManager);
             this.expressionOptimizerManager = expressionOptimizerManager;
         }
@@ -162,6 +189,11 @@ public class MetadataQueryOptimizer
                 if (!metadataQueryOptimizer.getAllowedFunctions().contains(functionName) && !aggregation.isDistinct()) {
                     return context.defaultRewrite(node);
                 }
+            }
+
+            if (partitionBoundsOnly) {
+                return tryReduceFromPartitionColumnBounds(node)
+                        .orElseGet(() -> context.defaultRewrite(node));
             }
 
             Optional<TableScanNode> result = findTableScan(node.getSource(), determinismEvaluator);
@@ -270,6 +302,112 @@ public class MetadataQueryOptimizer
             // replace the tablescan node with a values node
             planChanged = true;
             return SimplePlanRewriter.rewriteWith(new Replacer(new ValuesNode(node.getSourceLocation(), idAllocator.getNextId(), inputs, rowsBuilder.build(), Optional.empty())), node);
+        }
+
+        private Optional<PlanNode> tryReduceFromPartitionColumnBounds(AggregationNode node)
+        {
+            return resolveTableScan(node.getSource())
+                    .flatMap(resolvedScan -> extractBoundAggregations(node, resolvedScan)
+                            .flatMap(aggregations -> queryAndFoldBounds(node, resolvedScan, aggregations)));
+        }
+
+        private Optional<ResolvedTableScan> resolveTableScan(PlanNode source)
+        {
+            return source.accept(new TableScanResolver(metadata, session.toConnectorSession()), null);
+        }
+
+        private Optional<List<BoundAggregation>> extractBoundAggregations(AggregationNode node, ResolvedTableScan resolvedScan)
+        {
+            if (node.getAggregations().isEmpty()
+                    || !node.getGroupingKeys().isEmpty()
+                    || node.getGroupingSetCount() != 1) {
+                return Optional.empty();
+            }
+            return traverse(
+                    node.getOutputVariables(),
+                    output -> extractBoundAggregation(output, node.getAggregations().get(output), resolvedScan));
+        }
+
+        private Optional<BoundAggregation> extractBoundAggregation(
+                VariableReferenceExpression outputVariable,
+                Aggregation aggregation,
+                ResolvedTableScan resolvedScan)
+        {
+            if (aggregation == null
+                    || aggregation.getMask().isPresent()
+                    || aggregation.getFilter().isPresent()
+                    || aggregation.getOrderBy().isPresent()
+                    || aggregation.getArguments().size() != 1) {
+                return Optional.empty();
+            }
+
+            RowExpression argument = aggregation.getArguments().get(0);
+            if (!(argument instanceof VariableReferenceExpression)) {
+                return Optional.empty();
+            }
+
+            ColumnHandle column = resolvedScan.getVisibleColumns().get(argument);
+            if (column == null) {
+                return Optional.empty();
+            }
+
+            CatalogSchemaName defaultNamespace = metadata.getFunctionAndTypeManager().getDefaultNamespace();
+            QualifiedObjectName functionName = metadata.getFunctionAndTypeManager()
+                    .getFunctionMetadata(aggregation.getFunctionHandle())
+                    .getName();
+            return BoundKind.fromFunctionName(defaultNamespace, functionName)
+                    .map(kind -> new BoundAggregation(outputVariable, kind, column));
+        }
+
+        private Optional<PlanNode> queryAndFoldBounds(
+                AggregationNode node,
+                ResolvedTableScan resolvedScan,
+                List<BoundAggregation> aggregations)
+        {
+            List<ColumnHandle> requestedColumns = aggregations.stream()
+                    .map(BoundAggregation::getColumn)
+                    .distinct()
+                    .collect(toImmutableList());
+
+            return metadata.getPartitionColumnBounds(
+                            session,
+                            resolvedScan.getTableScan().getTable(),
+                            requestedColumns,
+                            new Constraint<>(resolvedScan.getConstraint()),
+                            !ignoreMetadataStats)
+                    .flatMap(boundsMap -> traverse(aggregations, agg -> evaluateBoundConstant(agg, boundsMap)))
+                    .map(constants -> buildConstantAggregationPlan(node, aggregations, constants));
+        }
+
+        private Optional<RowExpression> evaluateBoundConstant(
+                BoundAggregation aggregation,
+                Map<ColumnHandle, PartitionColumnBounds> boundsMap)
+        {
+            Type expectedType = aggregation.getOutputVariable().getType();
+            return Optional.ofNullable(boundsMap.get(aggregation.getColumn()))
+                    .flatMap(aggregation.getKind()::extractFrom)
+                    .filter(value -> expectedType.equals(value.getType()))
+                    .map(value -> constant(value.getValue(), expectedType));
+        }
+
+        private PlanNode buildConstantAggregationPlan(
+                AggregationNode node,
+                List<BoundAggregation> aggregations,
+                List<RowExpression> constants)
+        {
+            Assignments.Builder assignmentsBuilder = Assignments.builder();
+            for (int i = 0; i < aggregations.size(); i++) {
+                assignmentsBuilder.put(aggregations.get(i).getOutputVariable(), constants.get(i));
+            }
+            planChanged = true;
+            Assignments assignments = assignmentsBuilder.build();
+            ValuesNode valuesNode = new ValuesNode(
+                    node.getSourceLocation(),
+                    idAllocator.getNextId(),
+                    node.getOutputVariables(),
+                    ImmutableList.of(constants),
+                    Optional.empty());
+            return new ProjectNode(node.getSourceLocation(), idAllocator.getNextId(), valuesNode, assignments, LOCAL);
         }
 
         private boolean isReducible(AggregationNode node, List<VariableReferenceExpression> inputs)
@@ -438,6 +576,186 @@ public class MetadataQueryOptimizer
         public PlanNode visitTableScan(TableScanNode node, RewriteContext<Void> context)
         {
             return replacement;
+        }
+    }
+
+    private static <T, R> Optional<List<R>> traverse(List<T> items, Function<T, Optional<R>> mapper)
+    {
+        ImmutableList.Builder<R> builder = ImmutableList.builder();
+        for (T item : items) {
+            Optional<R> mapped = mapper.apply(item);
+            if (!mapped.isPresent()) {
+                return Optional.empty();
+            }
+            builder.add(mapped.get());
+        }
+        return Optional.of(builder.build());
+    }
+
+    private enum BoundKind
+    {
+        MIN,
+        MAX;
+
+        private static Optional<BoundKind> fromFunctionName(CatalogSchemaName defaultNamespace, QualifiedObjectName functionName)
+        {
+            if (functionName.equals(QualifiedObjectName.valueOf(defaultNamespace, "min"))) {
+                return Optional.of(MIN);
+            }
+            if (functionName.equals(QualifiedObjectName.valueOf(defaultNamespace, "max"))) {
+                return Optional.of(MAX);
+            }
+            return Optional.empty();
+        }
+
+        private Optional<NullableValue> extractFrom(PartitionColumnBounds bounds)
+        {
+            return this == MIN ? bounds.getMinValue() : bounds.getMaxValue();
+        }
+    }
+
+    private static final class BoundAggregation
+    {
+        private final VariableReferenceExpression outputVariable;
+        private final BoundKind kind;
+        private final ColumnHandle column;
+
+        private BoundAggregation(
+                VariableReferenceExpression outputVariable,
+                BoundKind kind,
+                ColumnHandle column)
+        {
+            this.outputVariable = requireNonNull(outputVariable, "outputVariable is null");
+            this.kind = requireNonNull(kind, "kind is null");
+            this.column = requireNonNull(column, "column is null");
+        }
+
+        private VariableReferenceExpression getOutputVariable()
+        {
+            return outputVariable;
+        }
+
+        private BoundKind getKind()
+        {
+            return kind;
+        }
+
+        private ColumnHandle getColumn()
+        {
+            return column;
+        }
+    }
+
+    private static final class ResolvedTableScan
+    {
+        private final TableScanNode tableScan;
+        private final TupleDomain<ColumnHandle> constraint;
+        private final Map<VariableReferenceExpression, ColumnHandle> visibleColumns;
+
+        private ResolvedTableScan(
+                TableScanNode tableScan,
+                TupleDomain<ColumnHandle> constraint,
+                Map<VariableReferenceExpression, ColumnHandle> visibleColumns)
+        {
+            this.tableScan = requireNonNull(tableScan, "tableScan is null");
+            this.constraint = requireNonNull(constraint, "constraint is null");
+            this.visibleColumns = ImmutableMap.copyOf(requireNonNull(visibleColumns, "visibleColumns is null"));
+        }
+
+        private TableScanNode getTableScan()
+        {
+            return tableScan;
+        }
+
+        private TupleDomain<ColumnHandle> getConstraint()
+        {
+            return constraint;
+        }
+
+        private Map<VariableReferenceExpression, ColumnHandle> getVisibleColumns()
+        {
+            return visibleColumns;
+        }
+
+        private ResolvedTableScan withConstraint(TupleDomain<ColumnHandle> newConstraint)
+        {
+            return new ResolvedTableScan(tableScan, newConstraint, visibleColumns);
+        }
+
+        private ResolvedTableScan withProject(ProjectNode project)
+        {
+            Map<VariableReferenceExpression, ColumnHandle> projected = project.getAssignments().entrySet().stream()
+                    .filter(entry -> entry.getValue() instanceof VariableReferenceExpression)
+                    .filter(entry -> visibleColumns.containsKey(entry.getValue()))
+                    .collect(toImmutableMap(Map.Entry::getKey, entry -> visibleColumns.get(entry.getValue())));
+            return new ResolvedTableScan(tableScan, constraint, projected);
+        }
+    }
+
+    private static final class TableScanResolver
+            extends InternalPlanVisitor<Optional<ResolvedTableScan>, Void>
+    {
+        private final RowExpressionDomainTranslator domainTranslator;
+        private final ConnectorSession connectorSession;
+
+        private TableScanResolver(Metadata metadata, ConnectorSession connectorSession)
+        {
+            this.domainTranslator = new RowExpressionDomainTranslator(metadata);
+            this.connectorSession = requireNonNull(connectorSession, "connectorSession is null");
+        }
+
+        @Override
+        public Optional<ResolvedTableScan> visitPlan(PlanNode node, Void context)
+        {
+            return Optional.empty();
+        }
+
+        @Override
+        public Optional<ResolvedTableScan> visitTableScan(TableScanNode node, Void context)
+        {
+            return Optional.of(new ResolvedTableScan(node, node.getCurrentConstraint(), node.getAssignments()));
+        }
+
+        @Override
+        public Optional<ResolvedTableScan> visitProject(ProjectNode node, Void context)
+        {
+            return node.getSource().accept(this, context)
+                    .map(child -> child.withProject(node));
+        }
+
+        @Override
+        public Optional<ResolvedTableScan> visitFilter(FilterNode node, Void context)
+        {
+            return node.getSource().accept(this, context)
+                    .flatMap(child -> applyFilter(child, node));
+        }
+
+        private Optional<ResolvedTableScan> applyFilter(ResolvedTableScan child, FilterNode filter)
+        {
+            DomainTranslator.ExtractionResult<VariableReferenceExpression> extraction =
+                    domainTranslator.fromPredicate(connectorSession, filter.getPredicate());
+            if (!extraction.getRemainingExpression().equals(TRUE_CONSTANT)) {
+                return Optional.empty();
+            }
+
+            TupleDomain<VariableReferenceExpression> filterDomain = extraction.getTupleDomain();
+            if (filterDomain.isNone()) {
+                return Optional.of(child.withConstraint(TupleDomain.none()));
+            }
+
+            Map<VariableReferenceExpression, ColumnHandle> visibleColumns = child.getVisibleColumns();
+            if (!filterDomain.getDomains().isPresent()) {
+                return Optional.of(child);
+            }
+            Map<VariableReferenceExpression, Domain> domains = filterDomain.getDomains().get();
+            if (!visibleColumns.keySet().containsAll(domains.keySet())) {
+                return Optional.empty();
+            }
+
+            Map<ColumnHandle, Domain> mergedDomains = new HashMap<>(domains.size());
+            domains.forEach((variable, domain) -> mergedDomains.merge(visibleColumns.get(variable), domain, Domain::intersect));
+            TupleDomain<ColumnHandle> mappedDomain = TupleDomain.withColumnDomains(mergedDomains);
+            return Optional.of(child.withConstraint(child.getConstraint().intersect(mappedDomain)));
         }
     }
 }
