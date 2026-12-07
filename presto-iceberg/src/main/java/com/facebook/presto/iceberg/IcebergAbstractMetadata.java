@@ -177,6 +177,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
 
@@ -1774,12 +1775,17 @@ public abstract class IcebergAbstractMetadata
      */
     protected Function<String, MetricsMode> getColumnMetricsModes(ConnectorSession session, Table table)
     {
-        MetricsConfig metricsConfig = MetricsConfig.forTable(table);
+        return getColumnMetricsModes(table.schema(), MetricsConfig.forTable(table), name -> normalizeIdentifier(session, name));
+    }
+
+    @VisibleForTesting
+    static Function<String, MetricsMode> getColumnMetricsModes(Schema schema, MetricsConfig metricsConfig, UnaryOperator<String> normalizeIdentifier)
+    {
         Set<String> icebergNames = new HashSet<>();
         Map<String, String> icebergNamesByNormalizedName = new HashMap<>();
-        for (NestedField column : table.schema().columns()) {
+        for (NestedField column : schema.columns()) {
             icebergNames.add(column.name());
-            icebergNamesByNormalizedName.putIfAbsent(normalizeIdentifier(session, column.name()), column.name());
+            icebergNamesByNormalizedName.putIfAbsent(normalizeIdentifier.apply(column.name()), column.name());
         }
         return columnName -> metricsConfig.columnMode(icebergNames.contains(columnName)
                 ? columnName

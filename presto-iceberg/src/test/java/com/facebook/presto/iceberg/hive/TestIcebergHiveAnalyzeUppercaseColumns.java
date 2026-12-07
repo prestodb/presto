@@ -61,6 +61,12 @@ public class TestIcebergHiveAnalyzeUppercaseColumns
         return hadoopWarehouseLocation;
     }
 
+    @Override
+    protected boolean collectsHiveMetastoreStatistics()
+    {
+        return true;
+    }
+
     @BeforeClass
     public void init()
             throws Exception
