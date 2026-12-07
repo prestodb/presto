@@ -96,6 +96,7 @@ import com.facebook.presto.spi.security.RoleGrant;
 import com.facebook.presto.spi.statistics.ColumnStatisticMetadata;
 import com.facebook.presto.spi.statistics.ColumnStatisticType;
 import com.facebook.presto.spi.statistics.ComputedStatistics;
+import com.facebook.presto.spi.statistics.PartitionColumnBounds;
 import com.facebook.presto.spi.statistics.TableStatisticType;
 import com.facebook.presto.spi.statistics.TableStatistics;
 import com.facebook.presto.spi.statistics.TableStatisticsMetadata;
@@ -968,6 +969,88 @@ public class HiveMetadata
         TableStatistics tableStatistics = hiveStatisticsProvider.getTableStatistics(session, ((HiveTableHandle) tableHandle).getSchemaTableName(), allColumns, allColumnTypes, partitions);
 
         return filterStatsCalculatorService.filterStats(tableStatistics, combinedPredicate, session, ImmutableBiMap.copyOf(allColumns).inverse(), allColumnTypes);
+    }
+
+    @Override
+    public Optional<Map<ColumnHandle, PartitionColumnBounds>> getPartitionColumnBounds(
+            ConnectorSession session,
+            ConnectorTableHandle tableHandle,
+            Optional<ConnectorTableLayoutHandle> tableLayoutHandle,
+            List<ColumnHandle> columnHandles,
+            Constraint<ColumnHandle> constraint,
+            boolean requireNonEmpty)
+    {
+        if (columnHandles.isEmpty()
+                || !(tableHandle instanceof HiveTableHandle)
+                || constraint.predicate().isPresent()
+                || (requireNonEmpty && !isStatisticsEnabled(session))) {
+            return Optional.empty();
+        }
+
+        HiveTableHandle hiveTableHandle = (HiveTableHandle) tableHandle;
+        if (hiveTableHandle.getAnalyzePartitionValues().isPresent()) {
+            return Optional.empty();
+        }
+
+        Predicate<HivePartition> partitionFilter = requireNonEmpty
+                ? partition -> hasPositiveRowCount(session, hiveTableHandle.getSchemaTableName(), partition)
+                : partition -> true;
+
+        return extractEffectiveConstraint(constraint.getSummary(), tableLayoutHandle)
+                .flatMap(effectiveConstraint -> partitionManager.getPartitionColumnBounds(
+                        metastore,
+                        getMetastoreContext(session),
+                        hiveTableHandle,
+                        columnHandles,
+                        effectiveConstraint,
+                        partitionFilter,
+                        session));
+    }
+
+    private static Optional<TupleDomain<ColumnHandle>> extractEffectiveConstraint(
+            TupleDomain<ColumnHandle> summary,
+            Optional<ConnectorTableLayoutHandle> tableLayoutHandle)
+    {
+        if (!tableLayoutHandle.isPresent()) {
+            return Optional.of(summary);
+        }
+        if (!(tableLayoutHandle.get() instanceof HiveTableLayoutHandle)) {
+            return Optional.empty();
+        }
+        return extractLayoutConstraint((HiveTableLayoutHandle) tableLayoutHandle.get())
+                .map(summary::intersect);
+    }
+
+    private static Optional<TupleDomain<ColumnHandle>> extractLayoutConstraint(HiveTableLayoutHandle layout)
+    {
+        if (!layout.getRemainingPredicate().equals(TRUE_CONSTANT)) {
+            return Optional.empty();
+        }
+        TupleDomain<Subfield> domainPredicate = layout.getDomainPredicate();
+        if (domainPredicate.isNone()) {
+            return Optional.of(TupleDomain.none());
+        }
+        if (domainPredicate.getDomains().isPresent()
+                && !domainPredicate.getDomains().get().keySet().stream()
+                        .allMatch(subfield -> isEntireColumn(subfield) && layout.getPredicateColumns().containsKey(subfield.getRootName()))) {
+            return Optional.empty();
+        }
+        TupleDomain<ColumnHandle> layoutDomain = domainPredicate.transform(subfield -> layout.getPredicateColumns().get(subfield.getRootName()));
+        if (layout.isPushdownFilterEnabled()) {
+            layoutDomain = layoutDomain.intersect(layout.getPartitionColumnPredicate());
+        }
+        return Optional.of(layoutDomain);
+    }
+
+    private boolean hasPositiveRowCount(ConnectorSession session, SchemaTableName schemaTableName, HivePartition partition)
+    {
+        TableStatistics stats = hiveStatisticsProvider.getTableStatistics(
+                session,
+                schemaTableName,
+                ImmutableMap.of(),
+                ImmutableMap.of(),
+                ImmutableList.of(partition));
+        return !stats.getRowCount().isUnknown() && stats.getRowCount().getValue() > 0;
     }
 
     private List<SchemaTableName> listTables(ConnectorSession session, SchemaTablePrefix prefix)
