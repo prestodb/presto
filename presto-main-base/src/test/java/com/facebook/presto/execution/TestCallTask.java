@@ -93,7 +93,7 @@ public class TestCallTask
         SemanticException exception = expectThrows(
                 SemanticException.class,
                 () -> CallTask.extractParameterValuesInOrder(mismatchedCall, procedure, METADATA, SESSION, NO_PARAMETERS));
-        assertEquals(exception.getMessage(), "line 1:10: Unknown argument name: mixed");
+        assertEquals(exception.getMessage(), "line 1:10: Unknown argument name: \"mixed\"");
     }
 
     @Test
@@ -120,17 +120,17 @@ public class TestCallTask
                 "foo",
                 ImmutableList.of(new Procedure.Argument("foo", "bigint")));
 
-        Call sameCanonicalName = (Call) SQL_PARSER.createStatement("CALL foo(foo => 1, \"FOO\" => 2)");
-        SemanticException sameCanonicalNameException = expectThrows(
+        Call mismatchedQuoted = (Call) SQL_PARSER.createStatement("CALL foo(foo => 1, \"FOO\" => 2)");
+        SemanticException mismatchedQuotedException = expectThrows(
                 SemanticException.class,
-                () -> CallTask.extractParameterValuesInOrder(sameCanonicalName, procedure, METADATA, SESSION, NO_PARAMETERS));
-        assertEquals(sameCanonicalNameException.getMessage(), "line 1:20: Duplicate procedure argument: FOO");
+                () -> CallTask.extractParameterValuesInOrder(mismatchedQuoted, procedure, METADATA, SESSION, NO_PARAMETERS));
+        assertEquals(mismatchedQuotedException.getMessage(), "line 1:20: Unknown argument name: \"FOO\"");
 
-        Call differentCanonicalName = (Call) SQL_PARSER.createStatement("CALL foo(foo => 1, \"foo\" => 2)");
-        SemanticException differentCanonicalNameException = expectThrows(
+        Call duplicateQuoted = (Call) SQL_PARSER.createStatement("CALL foo(foo => 1, \"foo\" => 2)");
+        SemanticException duplicateQuotedException = expectThrows(
                 SemanticException.class,
-                () -> CallTask.extractParameterValuesInOrder(differentCanonicalName, procedure, METADATA, SESSION, NO_PARAMETERS));
-        assertEquals(differentCanonicalNameException.getMessage(), "line 1:20: Duplicate procedure argument: foo");
+                () -> CallTask.extractParameterValuesInOrder(duplicateQuoted, procedure, METADATA, SESSION, NO_PARAMETERS));
+        assertEquals(duplicateQuotedException.getMessage(), "line 1:20: Duplicate procedure argument: \"foo\"");
     }
 
     @Test
@@ -148,11 +148,16 @@ public class TestCallTask
                 CallTask.extractParameterValuesInOrder(delimitedCall, procedure, METADATA, SESSION, NO_PARAMETERS),
                 new Object[] {1L, 2L});
 
-        Call unquotedCall = (Call) SQL_PARSER.createStatement("CALL foo(foo => 1)");
+        Call exactUnquotedCall = (Call) SQL_PARSER.createStatement("CALL foo(foo => 1, FOO => 2)");
+        assertEquals(
+                CallTask.extractParameterValuesInOrder(exactUnquotedCall, procedure, METADATA, SESSION, NO_PARAMETERS),
+                new Object[] {1L, 2L});
+
+        Call ambiguousUnquotedCall = (Call) SQL_PARSER.createStatement("CALL foo(Foo => 1)");
         SemanticException exception = expectThrows(
                 SemanticException.class,
-                () -> CallTask.extractParameterValuesInOrder(unquotedCall, procedure, METADATA, SESSION, NO_PARAMETERS));
-        assertEquals(exception.getMessage(), "line 1:10: Ambiguous argument name: foo");
+                () -> CallTask.extractParameterValuesInOrder(ambiguousUnquotedCall, procedure, METADATA, SESSION, NO_PARAMETERS));
+        assertEquals(exception.getMessage(), "line 1:10: Ambiguous argument name: Foo");
     }
 
     @Test
