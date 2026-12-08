@@ -15,6 +15,8 @@ package com.facebook.presto.sql.analyzer;
 
 import com.facebook.presto.Session;
 import com.facebook.presto.SystemSessionProperties;
+import com.facebook.presto.common.function.SqlFunctionProperties;
+import com.facebook.presto.common.type.Type;
 import com.facebook.presto.cost.HistoryBasedOptimizationConfig;
 import com.facebook.presto.execution.QueryManagerConfig;
 import com.facebook.presto.execution.TaskManagerConfig;
@@ -31,7 +33,19 @@ import com.facebook.presto.spi.security.AllowAllAccessControl;
 import com.facebook.presto.spiller.NodeSpillConfig;
 import com.facebook.presto.sql.parser.ParsingException;
 import com.facebook.presto.sql.planner.CompilerConfig;
+import com.facebook.presto.sql.planner.TypeProvider;
+import com.facebook.presto.sql.tree.ComparisonExpression;
+import com.facebook.presto.sql.tree.Expression;
+import com.facebook.presto.sql.tree.Identifier;
+import com.facebook.presto.sql.tree.LogicalBinaryExpression;
+import com.facebook.presto.sql.tree.LongLiteral;
+import com.facebook.presto.sql.tree.NodeRef;
+import com.facebook.presto.sql.tree.NullLiteral;
+import com.facebook.presto.sql.tree.QuerySpecification;
 import com.facebook.presto.sql.tree.Statement;
+import com.facebook.presto.sql.tree.StringLiteral;
+import com.facebook.presto.sql.tree.Table;
+import com.facebook.presto.sql.tree.TableSubquery;
 import com.facebook.presto.tracing.TracingConfig;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
@@ -43,6 +57,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.regex.Pattern;
 
+import static com.facebook.presto.common.type.TimeWithTimeZoneType.TIME_WITH_TIME_ZONE;
+import static com.facebook.presto.common.type.TimestampType.TIMESTAMP;
+import static com.facebook.presto.common.type.TimestampWithTimeZoneType.TIMESTAMP_WITH_TIME_ZONE;
 import static com.facebook.presto.metadata.SessionPropertyManager.createTestingSessionPropertyManager;
 import static com.facebook.presto.spi.StandardWarningCode.PERFORMANCE_WARNING;
 import static com.facebook.presto.spi.StandardWarningCode.SEMANTIC_WARNING;
@@ -54,6 +71,7 @@ import static com.facebook.presto.sql.analyzer.SemanticErrorCode.COLUMN_TYPE_UNK
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.DUPLICATE_COLUMN_NAME;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.DUPLICATE_PROPERTY;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.DUPLICATE_RELATION;
+import static com.facebook.presto.sql.analyzer.SemanticErrorCode.DUPLICATE_WINDOW_NAME;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.EXPRESSION_NOT_CONSTANT;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.FUNCTION_NOT_FOUND;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.INVALID_FUNCTION_NAME;
@@ -62,9 +80,11 @@ import static com.facebook.presto.sql.analyzer.SemanticErrorCode.INVALID_OFFSET_
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.INVALID_ORDER_BY;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.INVALID_ORDINAL;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.INVALID_PARAMETER_USAGE;
+import static com.facebook.presto.sql.analyzer.SemanticErrorCode.INVALID_PARTITION_BY;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.INVALID_PROCEDURE_ARGUMENTS;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.INVALID_SCHEMA_NAME;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.INVALID_WINDOW_FRAME;
+import static com.facebook.presto.sql.analyzer.SemanticErrorCode.INVALID_WINDOW_REFERENCE;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.MISMATCHED_COLUMN_ALIASES;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.MISMATCHED_SET_COLUMN_TYPES;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.MISSING_ATTRIBUTE;
@@ -112,6 +132,7 @@ import static com.facebook.presto.transaction.TransactionBuilder.transaction;
 import static java.lang.String.format;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
 
@@ -203,6 +224,12 @@ public class TestAnalyzer
         assertNoWarning(analyzeWithWarnings("SELECT map_filter(user_features, (k, v) -> k + v > 25) FROM (VALUES (map(ARRAY[1,2,3], ARRAY[10,20,30]))) AS t(user_features)"));
 
         assertNoWarning(analyzeWithWarnings("SELECT map_filter(user_features, (k, v) -> k > 2) FROM (VALUES (map(ARRAY[1,2,3], ARRAY[10,20,30]))) AS t(user_features)"));
+
+        // trim on the value argument references the value, so this is not a key-only filter
+        assertNoWarning(analyzeWithWarnings("SELECT map_filter(user_features, (k, v) -> trim(v) = 'x') FROM (VALUES (map(ARRAY[1,2], ARRAY['x ', ' y']))) AS t(user_features)"));
+        assertNoWarning(analyzeWithWarnings("SELECT map_filter(user_features, (k, v) -> TRIM(BOTH FROM v) = 'x') FROM (VALUES (map(ARRAY[1,2], ARRAY['x ', ' y']))) AS t(user_features)"));
+        assertNoWarning(analyzeWithWarnings("SELECT map_filter(user_features, (k, v) -> TRIM(LEADING v FROM 'xy') = 'y') FROM (VALUES (map(ARRAY[1,2], ARRAY['x', 'y']))) AS t(user_features)"));
+        assertNoWarning(analyzeWithWarnings("SELECT map_filter(user_features, (k, v) -> trim(v, ' ') IN ('x', 'y')) FROM (VALUES (map(ARRAY[1,2], ARRAY['x ', ' y']))) AS t(user_features)"));
 
         assertNoWarning(analyzeWithWarnings("SELECT transform_values(user_features, (k, v) -> v * 2) FROM (VALUES (map(ARRAY[1,2], ARRAY[2,3]))) AS t(user_features)"));
 
@@ -844,6 +871,93 @@ public class TestAnalyzer
     }
 
     @Test
+    public void testWindowClause()
+    {
+        // reference a window declared in the WINDOW clause
+        analyze("SELECT rank() OVER w FROM (VALUES (1, 2)) T(x, y) WINDOW w AS (PARTITION BY x ORDER BY y)");
+
+        // the same window referenced by several window functions
+        analyze("SELECT rank() OVER w, count(*) OVER w FROM (VALUES (1, 2)) T(x, y) WINDOW w AS (PARTITION BY x ORDER BY y)");
+
+        // window chaining: a definition refines another definition
+        analyze("SELECT sum(y) OVER w2 FROM (VALUES (1, 2)) T(x, y) WINDOW w1 AS (PARTITION BY x), w2 AS (w1 ORDER BY y)");
+
+        // refine a named window at the point of use
+        analyze("SELECT sum(y) OVER (w ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM (VALUES (1, 2)) T(x, y) WINDOW w AS (PARTITION BY x ORDER BY y)");
+        analyze("SELECT sum(y) OVER (w RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) FROM (VALUES (1, 2)) T(x, y) WINDOW w AS (ORDER BY x)");
+
+        // a derived window may add an offset RANGE frame to an inherited ordering
+        analyze("SELECT sum(y) OVER w2 FROM (VALUES (1, 2)) T(x, y) WINDOW w1 AS (ORDER BY x), w2 AS (w1 RANGE BETWEEN 1 PRECEDING AND CURRENT ROW)");
+
+        // window names are matched case insensitively, like other identifiers
+        analyze("SELECT rank() OVER W FROM (VALUES (1, 2)) T(x, y) WINDOW w AS (PARTITION BY x ORDER BY y)");
+
+        // a window function in ORDER BY can reference the WINDOW clause
+        analyze("SELECT x FROM (VALUES (1, 2)) T(x, y) WINDOW w AS (PARTITION BY x ORDER BY y) ORDER BY rank() OVER w");
+
+        // an unreferenced window definition is still analyzed
+        analyze("SELECT 1 FROM (VALUES (1, 2)) T(x, y) WINDOW w AS (PARTITION BY x)");
+        analyze("SELECT 1 FROM (VALUES (1), (2)) T(x) WINDOW w AS (ORDER BY sum(x))");
+
+        // window names fold case like other Presto identifiers, including when quoted
+        analyze("SELECT rank() OVER W FROM (VALUES (1, 2)) T(x, y) WINDOW \"w\" AS (PARTITION BY x)");
+
+        // an unreferenced window definition containing a subquery is analyzed
+        analyze("SELECT 1 FROM (VALUES 1) T(x) WINDOW w AS (PARTITION BY (SELECT 1))");
+
+        // a named window may use aggregates and grouping columns of a grouped query
+        analyze("SELECT rank() OVER w FROM (VALUES (1, 2)) T(x, y) GROUP BY x WINDOW w AS (ORDER BY sum(y))");
+        analyze("SELECT rank() OVER w FROM (VALUES (1, 2)) T(x, y) GROUP BY x WINDOW w AS (PARTITION BY x)");
+
+        // a window name is scoped to the query specification that declares it, so a subquery
+        // resolves its own WINDOW clause rather than the enclosing one
+        analyze("SELECT (SELECT rank() OVER w FROM (VALUES 1) T2(y) WINDOW w AS (PARTITION BY y)) FROM (VALUES 1) T(x)");
+        analyze("SELECT rank() OVER w FROM (SELECT 1 AS y) T WINDOW w AS (PARTITION BY y)");
+    }
+
+    @Test
+    public void testInvalidWindowClause()
+    {
+        assertFails(INVALID_WINDOW_REFERENCE, "SELECT rank() OVER w FROM (VALUES 1) T(x)");
+        assertFails(INVALID_WINDOW_REFERENCE, "SELECT rank() OVER (w ORDER BY x) FROM (VALUES 1) T(x)");
+        assertFails(DUPLICATE_WINDOW_NAME, "SELECT 1 FROM (VALUES 1) T(x) WINDOW w AS (PARTITION BY x), w AS (ORDER BY x)");
+        assertFails(DUPLICATE_WINDOW_NAME, "SELECT 1 FROM (VALUES 1) T(x) WINDOW w AS (PARTITION BY x), W AS (ORDER BY x)");
+        assertFails(DUPLICATE_WINDOW_NAME, "SELECT 1 FROM (VALUES 1) T(x) WINDOW \"W\" AS (PARTITION BY x), \"w\" AS (ORDER BY x)");
+
+        // a window definition may only reference a window declared before it
+        assertFails(INVALID_WINDOW_REFERENCE, "SELECT 1 FROM (VALUES 1) T(x) WINDOW w1 AS (w2 ORDER BY x), w2 AS (PARTITION BY x)");
+
+        // a window declared in a subquery is not visible to the enclosing query specification
+        assertFails(INVALID_WINDOW_REFERENCE, "SELECT rank() OVER w FROM (SELECT 1 AS y FROM (VALUES 1) T2(z) WINDOW w AS (PARTITION BY z)) T");
+
+        // a specification that references a named window cannot add PARTITION BY
+        assertFails(INVALID_PARTITION_BY, "SELECT rank() OVER (w PARTITION BY y) FROM (VALUES (1, 2)) T(x, y) WINDOW w AS (PARTITION BY x)");
+
+        // ORDER BY cannot be specified twice
+        assertFails(INVALID_ORDER_BY, "SELECT rank() OVER (w ORDER BY y) FROM (VALUES (1, 2)) T(x, y) WINDOW w AS (ORDER BY x)");
+
+        // a referenced window with a frame cannot be refined
+        assertFails(INVALID_WINDOW_REFERENCE, "SELECT rank() OVER (w ORDER BY y) FROM (VALUES (1, 2)) T(x, y) WINDOW w AS (PARTITION BY x ROWS CURRENT ROW)");
+
+        // window functions cannot be nested inside a window specification
+        assertFails(NESTED_WINDOW, "SELECT 1 FROM (VALUES 1) T(x) WINDOW w AS (PARTITION BY rank() OVER ())");
+
+        // a named window is subject to the grouping rules, like an inline one
+        assertFails(MUST_BE_AGGREGATE_OR_GROUP_BY, "SELECT max(x) FROM (VALUES (1, 2)) T(x, y) GROUP BY y WINDOW w AS (PARTITION BY x)");
+        assertFails(MUST_BE_AGGREGATE_OR_GROUP_BY, "SELECT max(x) FROM (VALUES (1, 2)) T(x, y) GROUP BY y WINDOW w AS (ORDER BY x)");
+        assertFails(MUST_BE_AGGREGATE_OR_GROUP_BY, "SELECT max(x) FROM (VALUES (1, 2)) T(x, y) GROUP BY y WINDOW w AS (ORDER BY y ROWS BETWEEN x PRECEDING AND CURRENT ROW)");
+        assertFails(MUST_BE_AGGREGATE_OR_GROUP_BY, "SELECT * FROM (VALUES (1), (2)) T(x) WINDOW w AS (ORDER BY sum(x))");
+
+        // nested aggregates are rejected in an unreferenced window definition
+        assertFails(NESTED_AGGREGATION, "SELECT 1 FROM (VALUES 1) T(x) WINDOW w AS (ORDER BY sum(sum(x)))");
+
+        // type checks still apply to a window declared in the WINDOW clause
+        assertFails(TYPE_MISMATCH, "SELECT rank() OVER w FROM (VALUES CAST(NULL AS HyperLogLog)) T(x) WINDOW w AS (PARTITION BY x)");
+        assertFails(MISSING_ORDER_BY, "SELECT array_agg(x) OVER w FROM (VALUES 1) T(x) WINDOW w AS (RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING)");
+        assertFails(INVALID_WINDOW_FRAME, "SELECT rank() OVER w FROM (VALUES 1) T(x) WINDOW w AS (ORDER BY x GROUPS UNBOUNDED FOLLOWING)");
+    }
+
+    @Test
     public void testInvalidWindowFrameTypeGroups()
     {
         assertFails(INVALID_WINDOW_FRAME, "SELECT rank() OVER (ORDER BY x GROUPS UNBOUNDED FOLLOWING) FROM (VALUES 1) T(x)");
@@ -1459,6 +1573,23 @@ public class TestAnalyzer
     }
 
     @Test
+    public void testGroupByWithTrim()
+    {
+        // t6.b is VARCHAR, t6.a is BIGINT
+        analyze("SELECT TRIM(BOTH FROM b) FROM t6 GROUP BY b");
+        analyze("SELECT TRIM(LEADING 'x' FROM b) FROM t6 GROUP BY b");
+        analyze("SELECT TRIM(TRAILING b FROM 'xyz') FROM t6 GROUP BY b");
+        analyze("SELECT TRIM(BOTH b FROM CAST(a AS VARCHAR)) FROM t6 GROUP BY a, b");
+        analyze("SELECT TRIM(BOTH FROM b) FROM t6 GROUP BY TRIM(BOTH FROM b)");
+        analyze("SELECT TRIM(LEADING 'x' FROM b), count(*) FROM t6 GROUP BY 1");
+
+        assertFails(MUST_BE_AGGREGATE_OR_GROUP_BY, "SELECT TRIM(BOTH FROM b) FROM t6 GROUP BY a");
+        assertFails(MUST_BE_AGGREGATE_OR_GROUP_BY, "SELECT TRIM(TRAILING b FROM 'xyz') FROM t6 GROUP BY a");
+        assertFails(MUST_BE_AGGREGATE_OR_GROUP_BY, "SELECT TRIM(BOTH CAST(a AS VARCHAR) FROM b) FROM t6 GROUP BY b");
+        assertFails(MUST_BE_AGGREGATE_OR_GROUP_BY, "SELECT TRIM(LEADING FROM b) FROM t6 GROUP BY TRIM(TRAILING FROM b)");
+    }
+
+    @Test
     public void testNonNumericTableSamplePercentage()
     {
         assertFails(NON_NUMERIC_SAMPLE_PERCENTAGE, "SELECT * FROM t1 TABLESAMPLE BERNOULLI ('a')");
@@ -1579,6 +1710,40 @@ public class TestAnalyzer
     public void testViewWithCharAndVarcharTypeMismatchIsNotStale()
     {
         analyze("SELECT * FROM v_char_varchar_stale");
+    }
+
+    @Test
+    public void testViewWithStoredTimestampWithTimeZoneAndAnalyzedTimestampIsStale()
+    {
+        // Coercing TIMESTAMP up to TIMESTAMP WITH TIME ZONE attaches the session zone and moves the instant.
+        assertFails(VIEW_IS_STALE, "SELECT * FROM v_timestamp_zone_forward");
+    }
+
+    @Test
+    public void testViewWithStoredTimestampAndAnalyzedTimestampWithTimeZoneIsStale()
+    {
+        assertFails(VIEW_IS_STALE, "SELECT * FROM v_timestamp_zone_reverse");
+    }
+
+    @Test
+    public void testViewWithNestedTimestampZoneMismatchIsStale()
+    {
+        assertFails(VIEW_IS_STALE, "SELECT * FROM v_timestamp_zone_nested");
+    }
+
+    @Test
+    public void testViewWithMatchingTimestampWithTimeZoneIsNotStale()
+    {
+        analyze("SELECT * FROM v_timestamp_zone_match");
+    }
+
+    @Test
+    public void testViewAnalysisPreservesLegacyTimestampWithTimezone()
+    {
+        Session session = Session.builder(CLIENT_SESSION)
+                .setSystemProperty(SystemSessionProperties.LEGACY_TIMESTAMP_WITH_TIMEZONE, "false")
+                .build();
+        analyze(session, "SELECT * FROM v_at_timezone_nonlegacy");
     }
 
     @Test
@@ -1836,6 +2001,47 @@ public class TestAnalyzer
     }
 
     @Test
+    public void testAtTimeZoneResultType()
+    {
+        String timestamp = "TIMESTAMP '2020-06-15 12:00:00' AT TIME ZONE 'UTC'";
+        String timestampWithTimeZone = "TIMESTAMP '2020-06-15 12:00:00 UTC' AT TIME ZONE 'UTC'";
+        assertAtTimeZoneType(true, timestamp, TIMESTAMP_WITH_TIME_ZONE);
+        assertAtTimeZoneType(true, timestampWithTimeZone, TIMESTAMP_WITH_TIME_ZONE);
+        assertAtTimeZoneType(false, timestamp, TIMESTAMP);
+        assertAtTimeZoneType(false, timestampWithTimeZone, TIMESTAMP);
+
+        String time = "TIME '10:00:00' AT TIME ZONE '+02:00'";
+        String timeWithTimeZone = "TIME '10:00:00 +00:00' AT TIME ZONE '+02:00'";
+        assertAtTimeZoneType(true, time, TIME_WITH_TIME_ZONE);
+        assertAtTimeZoneType(true, timeWithTimeZone, TIME_WITH_TIME_ZONE);
+        assertAtTimeZoneType(false, time, TIME_WITH_TIME_ZONE);
+        assertAtTimeZoneType(false, timeWithTimeZone, TIME_WITH_TIME_ZONE);
+    }
+
+    private void assertAtTimeZoneType(boolean legacyTimestampWithTimezone, String sql, Type expectedType)
+    {
+        Expression expression = SQL_PARSER.createExpression(sql);
+        SqlFunctionProperties sqlFunctionProperties = SqlFunctionProperties.builder()
+                .setTimeZoneKey(CLIENT_SESSION.getTimeZoneKey())
+                .setSessionLocale(CLIENT_SESSION.getLocale())
+                .setSessionUser(CLIENT_SESSION.getUser())
+                .setLegacyTimestampWithTimezone(legacyTimestampWithTimezone)
+                .build();
+        ExpressionAnalyzer analyzer = ExpressionAnalyzer.createWithoutSubqueries(
+                metadata.getFunctionAndTypeManager().getFunctionAndTypeResolver(),
+                Optional.of(CLIENT_SESSION.getSessionFunctions()),
+                CLIENT_SESSION.getTransactionId(),
+                sqlFunctionProperties,
+                TypeProvider.empty(),
+                ImmutableMap.of(),
+                node -> new IllegalStateException("Unexpected node: " + node),
+                WarningCollector.NOOP,
+                false);
+        analyzer.analyze(expression, Scope.create());
+        assertEquals(analyzer.getExpressionTypes().get(NodeRef.of(expression)), expectedType);
+    }
+
+    @Test
     public void testInvalidAtTimeZone()
     {
         assertFails(TYPE_MISMATCH, "SELECT 'abc' AT TIME ZONE 'America/Los_Angeles'");
@@ -2024,6 +2230,14 @@ public class TestAnalyzer
     {
         assertFails(INVALID_FUNCTION_NAME, "CREATE TEMPORARY FUNCTION sum() RETURNS INT RETURN 1");
         assertFails(INVALID_FUNCTION_NAME, "CREATE TEMPORARY FUNCTION dev.test.foo() RETURNS INT RETURN 1");
+    }
+
+    @Test
+    public void testTrimWithInvalidArgumentsReportsLocation()
+    {
+        assertFails(FUNCTION_NOT_FOUND, 1, 8, "SELECT TRIM(BOTH FROM 1)");
+        assertFails(FUNCTION_NOT_FOUND, 1, 8, "SELECT TRIM(LEADING 'x' FROM 1)");
+        assertFails(FUNCTION_NOT_FOUND, 1, 11, "SELECT 1, TRIM(TRAILING FROM 1)");
     }
 
     @Test
@@ -2600,13 +2814,24 @@ public class TestAnalyzer
     @Test
     public void testRefreshMaterializedViewRejectsNegation()
     {
-        assertFails(NOT_SUPPORTED, "REFRESH MATERIALIZED VIEW mv1 WHERE NOT (a = 5)");
+        assertThatThrownBy(() -> analyze("REFRESH MATERIALIZED VIEW mv1 WHERE NOT (a = 5)"))
+                .isInstanceOf(SemanticException.class)
+                .hasMessageContaining("connected by logical AND or OR");
     }
 
     @Test
     public void testRefreshMaterializedViewRejectsNonLiteralInList()
     {
         assertFails(NOT_SUPPORTED, "REFRESH MATERIALIZED VIEW mv1 WHERE a IN (a)");
+    }
+
+    @Test
+    public void testRefreshMaterializedViewRejectsInvalidPredicateNestedInOr()
+    {
+        assertFails(NOT_SUPPORTED, "REFRESH MATERIALIZED VIEW mv1 WHERE a + 1 = 5 OR a = 2");
+        assertFails(NOT_SUPPORTED, "REFRESH MATERIALIZED VIEW mv1 WHERE a = a OR a = 2");
+        assertFails(NOT_SUPPORTED, "REFRESH MATERIALIZED VIEW mv1 WHERE a IN (a) OR a = 2");
+        assertFails(NOT_SUPPORTED, "REFRESH MATERIALIZED VIEW mv1 WHERE a = 1 OR (a = 2 AND a + 1 = 5)");
     }
 
     @Test
@@ -2633,6 +2858,180 @@ public class TestAnalyzer
         analyze("CREATE MATERIALIZED VIEW s1.mv_det AS SELECT a, abs(b) c FROM t1");
     }
 
+    @Test
+    public void testRefreshTransformedPartitionColumnAcceptsCanonicalRange()
+    {
+        String predicate = refreshScopePredicate("REFRESH MATERIALIZED VIEW mv_partition_transform WHERE bucket >= '17' AND bucket < '18'")
+                .orElseThrow(() -> new AssertionError("no refresh scope predicate"));
+        assertTrue(predicate.startsWith("AND(GREATER_THAN_OR_EQUAL(bucket,"), predicate);
+        assertTrue(predicate.contains("LESS_THAN(bucket,"), predicate);
+    }
+
+    @Test
+    public void testRefreshTransformedPartitionColumnAcceptsMultiBucketRange()
+    {
+        analyze("REFRESH MATERIALIZED VIEW mv_partition_transform WHERE bucket >= '17' AND bucket < '19'");
+    }
+
+    @Test
+    public void testRefreshTransformedPartitionColumnAcceptsSupportedPredicates()
+    {
+        analyze("REFRESH MATERIALIZED VIEW mv_partition_transform WHERE bucket = '17'");
+        analyze("REFRESH MATERIALIZED VIEW mv_partition_transform WHERE bucket <> '17'");
+        analyze("REFRESH MATERIALIZED VIEW mv_partition_transform WHERE bucket > '17'");
+        analyze("REFRESH MATERIALIZED VIEW mv_partition_transform WHERE bucket <= '17'");
+        analyze("REFRESH MATERIALIZED VIEW mv_partition_transform WHERE bucket IN ('17', '19')");
+        analyze("REFRESH MATERIALIZED VIEW mv_partition_transform WHERE bucket = '17' OR bucket = '19'");
+    }
+
+    @Test
+    public void testRefreshTransformedPartitionPushesExpandedDisjunctionToSourceTable()
+    {
+        Identifier sourcePartition = new Identifier("source_partition");
+        StringLiteral firstRangeStart = new StringLiteral("17.0");
+        StringLiteral firstRangeEnd = new StringLiteral("17.9");
+        StringLiteral secondRangeStart = new StringLiteral("19.0");
+        StringLiteral secondRangeEnd = new StringLiteral("19.9");
+        Expression expected = new LogicalBinaryExpression(
+                LogicalBinaryExpression.Operator.OR,
+                new LogicalBinaryExpression(
+                        LogicalBinaryExpression.Operator.AND,
+                        new ComparisonExpression(ComparisonExpression.Operator.GREATER_THAN_OR_EQUAL, sourcePartition, firstRangeStart),
+                        new ComparisonExpression(ComparisonExpression.Operator.LESS_THAN, sourcePartition, firstRangeEnd)),
+                new LogicalBinaryExpression(
+                        LogicalBinaryExpression.Operator.AND,
+                        new ComparisonExpression(ComparisonExpression.Operator.GREATER_THAN_OR_EQUAL, sourcePartition, secondRangeStart),
+                        new ComparisonExpression(ComparisonExpression.Operator.LESS_THAN, sourcePartition, secondRangeEnd)));
+        assertEquals(
+                sourceRefreshPredicate("REFRESH MATERIALIZED VIEW mv_partition_transform WHERE bucket = '17' OR bucket = '19'"),
+                expected);
+    }
+
+    @Test
+    public void testRefreshTransformedPartitionComparisonExpandsOntoSourceRange()
+    {
+        StringLiteral rangeStart = new StringLiteral("17.0");
+        StringLiteral rangeEnd = new StringLiteral("17.9");
+        Identifier sourcePartition = new Identifier("source_partition");
+
+        assertEquals(
+                sourceRefreshPredicate("REFRESH MATERIALIZED VIEW mv_partition_transform WHERE bucket = '17'"),
+                new LogicalBinaryExpression(
+                        LogicalBinaryExpression.Operator.AND,
+                        new ComparisonExpression(ComparisonExpression.Operator.GREATER_THAN_OR_EQUAL, sourcePartition, rangeStart),
+                        new ComparisonExpression(ComparisonExpression.Operator.LESS_THAN, sourcePartition, rangeEnd)));
+        assertEquals(
+                sourceRefreshPredicate("REFRESH MATERIALIZED VIEW mv_partition_transform WHERE bucket <> '17'"),
+                new LogicalBinaryExpression(
+                        LogicalBinaryExpression.Operator.OR,
+                        new ComparisonExpression(ComparisonExpression.Operator.LESS_THAN, sourcePartition, rangeStart),
+                        new ComparisonExpression(ComparisonExpression.Operator.GREATER_THAN_OR_EQUAL, sourcePartition, rangeEnd)));
+        assertEquals(
+                sourceRefreshPredicate("REFRESH MATERIALIZED VIEW mv_partition_transform WHERE bucket > '17'"),
+                new ComparisonExpression(ComparisonExpression.Operator.GREATER_THAN_OR_EQUAL, sourcePartition, rangeEnd));
+        assertEquals(
+                sourceRefreshPredicate("REFRESH MATERIALIZED VIEW mv_partition_transform WHERE bucket <= '17'"),
+                new ComparisonExpression(ComparisonExpression.Operator.LESS_THAN, sourcePartition, rangeEnd));
+        assertEquals(
+                sourceRefreshPredicate("REFRESH MATERIALIZED VIEW mv_partition_transform WHERE bucket >= '17'"),
+                new ComparisonExpression(ComparisonExpression.Operator.GREATER_THAN_OR_EQUAL, sourcePartition, rangeStart));
+        assertEquals(
+                sourceRefreshPredicate("REFRESH MATERIALIZED VIEW mv_partition_transform WHERE bucket < '17'"),
+                new ComparisonExpression(ComparisonExpression.Operator.LESS_THAN, sourcePartition, rangeStart));
+    }
+
+    @Test
+    public void testRefreshTransformedPartitionColumnRejectsNonCanonicalLiteral()
+    {
+        assertFails(NOT_SUPPORTED, "REFRESH MATERIALIZED VIEW mv_partition_transform WHERE bucket = '17.2'");
+        assertFails(NOT_SUPPORTED, "REFRESH MATERIALIZED VIEW mv_partition_transform WHERE bucket >= '17.2'");
+        assertFails(NOT_SUPPORTED, "REFRESH MATERIALIZED VIEW mv_partition_transform WHERE bucket >= '17.2' AND bucket < '18.2'");
+        assertFails(NOT_SUPPORTED, "REFRESH MATERIALIZED VIEW mv_partition_transform WHERE bucket IN ('17', '18.2')");
+    }
+
+    @Test
+    public void testRefreshTransformedPartitionColumnRejectsNonCanonicalLiteralInDisjunction()
+    {
+        assertFails(NOT_SUPPORTED, "REFRESH MATERIALIZED VIEW mv_partition_transform WHERE bucket = '17.2' OR bucket = '19'");
+        assertFails(NOT_SUPPORTED, "REFRESH MATERIALIZED VIEW mv_partition_transform WHERE bucket IN ('17', '18.2') OR bucket = '19'");
+    }
+
+    @Test
+    public void testRefreshTransformedPartitionColumnPreservesNullLiteral()
+    {
+        Analysis analysis = analyzeAndGetAnalysis(
+                CLIENT_SESSION,
+                "REFRESH MATERIALIZED VIEW mv_partition_transform WHERE bucket = NULL");
+        Table sourceTable = analysis.getTableNodes().stream()
+                .filter(table -> table.getName().getSuffix().equals("t_partition_transform_base"))
+                .filter(table -> analysis.getNamedQuery(table) != null)
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("no rewritten source table query"));
+        QuerySpecification sourceQuery = (QuerySpecification) analysis.getNamedQuery(sourceTable).getQuery().getQueryBody();
+
+        assertEquals(
+                sourceQuery.getWhere(),
+                Optional.of(new ComparisonExpression(
+                        ComparisonExpression.Operator.EQUAL,
+                        new Identifier("source_partition"),
+                        new NullLiteral())));
+
+        analyze("REFRESH MATERIALIZED VIEW mv_partition_transform WHERE bucket IN ('17', NULL)");
+    }
+
+    @Test
+    public void testRefreshIdentityPartitionTransformPreservesPredicate()
+    {
+        String predicate = refreshScopePredicate("REFRESH MATERIALIZED VIEW mv_partition_transform WHERE identity_partition = '17.2'")
+                .orElseThrow(() -> new AssertionError("no refresh scope predicate"));
+        assertTrue(predicate.startsWith("EQUAL(identity_partition,"), predicate);
+
+        analyze("REFRESH MATERIALIZED VIEW mv_partition_transform WHERE identity_partition >= '17.2' AND identity_partition < '19.4'");
+        analyze("REFRESH MATERIALIZED VIEW mv_partition_transform WHERE identity_partition >= '17.2'");
+        analyze("REFRESH MATERIALIZED VIEW mv_partition_transform WHERE identity_partition IN ('17.2', '18.3')");
+    }
+
+    @Test
+    public void testRefreshPartitionTransformsAcceptPointAndRangeTogether()
+    {
+        analyze("REFRESH MATERIALIZED VIEW mv_partition_transform WHERE identity_partition = '17.2' AND bucket >= '17' AND bucket < '18'");
+    }
+
+    @Test
+    public void testRefreshRejectsUnknownPartitionTransform()
+    {
+        assertFails(NOT_SUPPORTED, "REFRESH MATERIALIZED VIEW mv_partition_transform_unknown WHERE bucket = '17'");
+    }
+
+    @Test
+    public void testRefreshRejectsMalformedPartitionTransform()
+    {
+        assertFails(NOT_SUPPORTED, "REFRESH MATERIALIZED VIEW mv_partition_transform_malformed WHERE bucket = '17'");
+    }
+
+    @Test
+    public void testRefreshUnmappedDerivedColumnFallsBackToMaterializedView()
+    {
+        Analysis analysis = analyzeAndGetAnalysis(
+                CLIENT_SESSION,
+                "REFRESH MATERIALIZED VIEW mv_partition_transform WHERE unmapped = 5");
+        QuerySpecification refreshQuery = (QuerySpecification) analysis.getRefreshMaterializedViewAnalysis()
+                .orElseThrow(() -> new AssertionError("no refresh materialized view analysis"))
+                .getQuery()
+                .getQueryBody();
+
+        assertTrue(refreshQuery.getFrom().orElseThrow(() -> new AssertionError("no refresh query source")) instanceof TableSubquery);
+        assertEquals(
+                refreshQuery.getWhere(),
+                Optional.of(new ComparisonExpression(
+                        ComparisonExpression.Operator.EQUAL,
+                        new Identifier("unmapped"),
+                        new LongLiteral("5"))));
+        assertFalse(analysis.getTableNodes().stream()
+                .filter(table -> table.getName().getSuffix().equals("t_partition_transform_base"))
+                .anyMatch(table -> analysis.getNamedQuery(table) != null));
+    }
+
     private Optional<String> refreshScopePredicate(String query)
     {
         Optional<RowExpression> predicate = analyzeAndGetAnalysis(CLIENT_SESSION, query)
@@ -2640,5 +3039,17 @@ public class TestAnalyzer
                 .orElseThrow(() -> new AssertionError("no refresh materialized view analysis"))
                 .getRefreshScopePredicate();
         return predicate.map(RowExpression::toString);
+    }
+
+    private Expression sourceRefreshPredicate(String query)
+    {
+        Analysis analysis = analyzeAndGetAnalysis(CLIENT_SESSION, query);
+        Table sourceTable = analysis.getTableNodes().stream()
+                .filter(table -> table.getName().getSuffix().equals("t_partition_transform_base"))
+                .filter(table -> analysis.getNamedQuery(table) != null)
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("no rewritten source table query"));
+        QuerySpecification sourceQuery = (QuerySpecification) analysis.getNamedQuery(sourceTable).getQuery().getQueryBody();
+        return sourceQuery.getWhere().orElseThrow(() -> new AssertionError("no source predicate"));
     }
 }

@@ -11,7 +11,16 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <fmt/format.h>
 #include <folly/Uri.h>
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
 #include "folly/init/Init.h"
 
 #include <boost/algorithm/cxx11/iota.hpp>
@@ -25,8 +34,10 @@
 #include "presto_cpp/main/operators/ShuffleRead.h"
 #include "presto_cpp/main/operators/ShuffleWrite.h"
 #include "presto_cpp/main/operators/tests/PlanBuilder.h"
+#include "presto_cpp/main/operators/tests/TestCursor.h"
 
 #include "velox/common/base/tests/GTestUtils.h"
+#include "velox/common/memory/Memory.h"
 #include "velox/common/testutil/TestValue.h"
 #include "velox/exec/Exchange.h"
 #include "velox/exec/InMemoryExchangeClient.h"
@@ -34,6 +45,7 @@
 #include "velox/exec/tests/utils/AssertQueryBuilder.h"
 #include "velox/exec/tests/utils/OperatorTestBase.h"
 #include "velox/exec/tests/utils/PlanBuilder.h"
+#include "velox/exec/tests/utils/TaskMonitor.h"
 #include "velox/exec/tests/utils/TempDirectoryPath.h"
 #include "velox/row/CompactRow.h"
 #include "velox/vector/fuzzer/VectorFuzzer.h"
@@ -196,7 +208,7 @@ class ShuffleTest : public exec::test::OperatorTestBase {
   }
 
   void TearDown() override {
-    exec::test::waitForAllTasksToBeDeleted();
+    exec::test::TaskMonitor::waitForAllTasksDeleted();
     exec::ExchangeSource::factories().clear();
     exec::test::OperatorTestBase::TearDown();
   }
@@ -251,7 +263,7 @@ class ShuffleTest : public exec::test::OperatorTestBase {
       const RowVectorPtr& expected,
       const exec::CursorParameters params,
       const std::optional<uint32_t> expectedOutputCount = std::nullopt) {
-    auto [taskCursor, serializedResults] = exec::test::readCursor(params);
+    auto [taskCursor, serializedResults] = readCursor(params);
 
     RowVectorPtr result =
         BaseVector::create<RowVector>(expected->type(), 0, pool());
@@ -283,7 +295,7 @@ class ShuffleTest : public exec::test::OperatorTestBase {
   runShuffleReadTask(
       const exec::CursorParameters& params,
       const std::string& shuffleInfo) {
-    return exec::test::readCursor(params, [&](exec::TaskCursor* taskCursor) {
+    return readCursor(params, [&](exec::TaskCursor* taskCursor) {
       if (taskCursor->noMoreSplits()) {
         return;
       }
@@ -339,7 +351,9 @@ class ShuffleTest : public exec::test::OperatorTestBase {
         makeTask(writerTaskId, writerPlan, 0, std::move(queryConfig));
     writerTask->start(numMapDrivers);
 
-    ASSERT_TRUE(exec::test::waitForTaskCompletion(writerTask.get(), 5'000'000));
+    ASSERT_TRUE(
+        exec::test::TaskMonitor::waitForCompletion(
+            *writerTask.get(), 5'000'000));
 
     // Verify that shuffle stats got propagated to the ShuffleWrite operator.
     const auto shuffleWriteOperatorStats =
@@ -588,7 +602,7 @@ class ShuffleTest : public exec::test::OperatorTestBase {
     params.planNode = plan;
     params.maxDrivers = 1;
 
-    auto [taskCursor, results] = exec::test::readCursor(params);
+    auto [taskCursor, results] = readCursor(params);
     ASSERT_EQ(results.size(), 0);
 
     // Verify by reading shuffle files
@@ -883,6 +897,116 @@ class ShuffleTest : public exec::test::OperatorTestBase {
   }
 };
 
+TEST_F(ShuffleTest, laterRowLargerThanTheBuffer) {
+  for (const bool sortedShuffle : {false, true}) {
+    for (const auto& [firstSize, secondSize] :
+         {std::pair{100'000, 140'000}, std::pair{700'000, 1'200'000}}) {
+      SCOPED_TRACE(sortedShuffle);
+      SCOPED_TRACE(
+          fmt::format("firstSize={}, secondSize={}", firstSize, secondSize));
+      auto rootPool = memory::memoryManager()->addRootPool("", 2ULL << 20U);
+      auto writerPool = rootPool->addLeafChild("writer");
+      auto rootDirectory = exec::test::TempDirectoryPath::create();
+      auto writeInfo = LocalShuffleWriteInfo::deserialize(
+          localShuffleWriteInfo(rootDirectory->getPath(), 1, sortedShuffle));
+      LocalShuffleWriter writer(
+          writeInfo.rootPath,
+          writeInfo.queryId,
+          writeInfo.shuffleId,
+          writeInfo.numPartitions,
+          65'536,
+          sortedShuffle,
+          writerPool.get());
+      const std::string first(firstSize, 'a');
+      const std::string second(secondSize, 'b');
+      writer.collect(
+          0, sortedShuffle ? std::string_view{"a"} : std::string_view{}, first);
+      writer.collect(
+          0,
+          sortedShuffle ? std::string_view{"b"} : std::string_view{},
+          second);
+      writer.noMoreData(true);
+
+      auto reader = LocalPersistentShuffleFactory().createReader(
+          localShuffleReadInfo(rootDirectory->getPath(), 0, sortedShuffle),
+          0,
+          pool());
+      std::vector<std::string> rows;
+      rows.reserve(2);
+      while (true) {
+        auto batches = reader->next(1ULL << 20U).get();
+        if (batches.empty()) {
+          break;
+        }
+        for (const auto& batch : batches) {
+          for (auto row : batch->rows()) {
+            rows.emplace_back(row);
+          }
+        }
+      }
+      EXPECT_THAT(rows, ElementsAre(first, second));
+      reader->noMoreData(true);
+    }
+  }
+}
+
+TEST_F(ShuffleTest, emptyRowData) {
+  const std::vector<std::vector<std::string>> testRows{
+      {},
+      {""},
+      {"", ""},
+      {"first", "", "last", ""},
+      {std::string(1'000, 'a'), "", std::string(1'000, 'b'), ""}};
+  for (const bool sortedShuffle : {false, true}) {
+    for (const auto& values : testRows) {
+      SCOPED_TRACE(
+          fmt::format(
+              "sortedShuffle={}, numRows={}", sortedShuffle, values.size()));
+      auto rootDirectory = exec::test::TempDirectoryPath::create();
+      auto writeInfo = LocalShuffleWriteInfo::deserialize(
+          localShuffleWriteInfo(rootDirectory->getPath(), 1, sortedShuffle));
+      LocalShuffleWriter writer(
+          writeInfo.rootPath,
+          writeInfo.queryId,
+          writeInfo.shuffleId,
+          writeInfo.numPartitions,
+          64,
+          sortedShuffle,
+          pool());
+      for (size_t rowIndex = 0; rowIndex < values.size(); ++rowIndex) {
+        const auto key = sortedShuffle && rowIndex != 0
+            ? fmt::format("{}", rowIndex)
+            : std::string{};
+        writer.collect(0, key, values[rowIndex]);
+      }
+      writer.noMoreData(true);
+
+      for (const uint64_t maxBytes : {1ULL, 1ULL << 20U}) {
+        SCOPED_TRACE(maxBytes);
+        auto reader = LocalPersistentShuffleFactory().createReader(
+            localShuffleReadInfo(rootDirectory->getPath(), 0, sortedShuffle),
+            0,
+            pool());
+        std::vector<std::string> rows;
+        rows.reserve(values.size());
+        while (true) {
+          auto batches = reader->next(maxBytes).get();
+          if (batches.empty()) {
+            break;
+          }
+          for (const auto& batch : batches) {
+            for (const auto row : batch->rows()) {
+              rows.emplace_back(row);
+            }
+          }
+        }
+        EXPECT_THAT(rows, ElementsAreArray(values));
+        reader->noMoreData(true);
+      }
+    }
+  }
+}
+
 TEST_F(ShuffleTest, operators) {
   const std::string shuffleRootPath = tempDir_->getPath();
   auto data = makeRowVector({
@@ -927,8 +1051,7 @@ DEBUG_ONLY_TEST_F(ShuffleTest, shuffleWriterExceptions) {
           .addNode(addShuffleWriteNode(4, std::string(shuffleName_), info))
           .planNode();
 
-  VELOX_ASSERT_THROW(
-      exec::test::readCursor(params), "ShuffleWriter::collect failed");
+  VELOX_ASSERT_THROW(readCursor(params), "ShuffleWriter::collect failed");
 }
 
 DEBUG_ONLY_TEST_F(ShuffleTest, shuffleReaderExceptions) {
@@ -947,7 +1070,7 @@ DEBUG_ONLY_TEST_F(ShuffleTest, shuffleReaderExceptions) {
           .addNode(addShuffleWriteNode(2, std::string(shuffleName_), writeInfo))
           .planNode();
 
-  ASSERT_NO_THROW(exec::test::readCursor(params));
+  ASSERT_NO_THROW(readCursor(params));
 
   std::function<void(LocalShuffleReader*)> injectFailure =
       [&](LocalShuffleReader* /*reader*/) {
@@ -1307,7 +1430,9 @@ TEST_F(ShuffleTest, shuffleReadRuntimeStats) {
         makeTask(writerTaskId, writerPlan, 0, core::QueryConfig({}));
     writerTask->start(numMapDrivers);
 
-    ASSERT_TRUE(exec::test::waitForTaskCompletion(writerTask.get(), 5'000'000));
+    ASSERT_TRUE(
+        exec::test::TaskMonitor::waitForCompletion(
+            *writerTask.get(), 5'000'000));
 
     auto plan = exec::test::PlanBuilder()
                     .addNode(addShuffleReadNode(dataType))
@@ -1322,7 +1447,8 @@ TEST_F(ShuffleTest, shuffleReadRuntimeStats) {
     auto [taskCursor, results] = runShuffleReadTask(
         params, localShuffleReadInfo(tempDir_->getPath(), 0));
     ASSERT_TRUE(
-        exec::test::waitForTaskCompletion(taskCursor->task().get(), 5'000'000));
+        exec::test::TaskMonitor::waitForCompletion(
+            *taskCursor->task().get(), 5'000'000));
 
     const auto operatorStats =
         taskCursor->task()->taskStats().pipelineStats[0].operatorStats[0];

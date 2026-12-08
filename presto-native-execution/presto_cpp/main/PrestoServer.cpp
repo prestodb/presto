@@ -15,10 +15,13 @@
 #include <boost/asio/io_service.hpp>
 #include <boost/asio/ip/host_name.hpp>
 #include <boost/asio/ip/tcp.hpp>
+#include <folly/CppAttributes.h>
 #include <folly/system/HardwareConcurrency.h>
 #include <glog/logging.h>
 #include <proxygen/lib/http/HTTPHeaders.h>
+#include <velox/common/base/Exceptions.h>
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -37,6 +40,7 @@
 #include "presto_cpp/main/connectors/SystemConnector.h"
 #include "presto_cpp/main/connectors/hive/functions/HiveFunctionRegistration.h"
 #include "presto_cpp/main/functions/FunctionMetadata.h"
+#include "presto_cpp/main/functions/ScalarFunctionRegistration.h"
 #include "presto_cpp/main/http/HttpConstants.h"
 #include "presto_cpp/main/http/filters/AccessLogFilter.h"
 #include "presto_cpp/main/http/filters/HttpEndpointLatencyFilter.h"
@@ -82,7 +86,6 @@
 #include "velox/exec/rpc/RPCPlanNodeTranslator.h"
 #include "velox/expression/rpc/AsyncRPCFunctionRegistry.h"
 #include "velox/functions/prestosql/aggregates/RegisterAggregateFunctions.h"
-#include "velox/functions/prestosql/registration/RegistrationFunctions.h"
 #include "velox/functions/prestosql/window/WindowFunctionsRegistration.h"
 #include "velox/serializers/CompactRowSerializer.h"
 #include "velox/serializers/PrestoSerializer.h"
@@ -94,12 +97,20 @@
 #include "velox/experimental/cudf/expression/PrestoFunctions.h"
 #endif
 
+#ifdef PRESTO_ENABLE_UCX_EXCHANGE
+#include "velox/experimental/ucx-exchange/Communicator.h"
+#endif
+
 #ifdef PRESTO_ENABLE_REMOTE_FUNCTIONS
 #include "presto_cpp/main/RemoteFunctionRegisterer.h"
 #endif
 
 #ifdef PRESTO_ENABLE_THETA_SKETCH
 #include "presto_cpp/main/functions/theta_sketch/ThetaSketchRegistration.h"
+#endif
+
+#ifdef PRESTO_ENABLE_KLL_SKETCH
+#include "presto_cpp/main/functions/kll_sketch/KllSketchRegistration.h"
 #endif
 
 #ifdef __linux__
@@ -123,6 +134,10 @@ constexpr char const* kMacOSSharedLibExt = ".dylib";
 constexpr char const* kOptimized = "OPTIMIZED";
 constexpr char const* kEvaluated = "EVALUATED";
 constexpr char const* kProtocolConnectorId = "protocol-connector.id";
+constexpr char const* kOptimizerLevelHeader =
+    "X-Presto-Expression-Optimizer-Level";
+constexpr char const* kTimezoneHeader = "X-Presto-Time-Zone";
+constexpr char const* kSessionStartTimeHeader = "X-Presto-Session-Start-Time";
 
 protocol::NodeState convertNodeState(presto::NodeState nodeState) {
   switch (nodeState) {
@@ -185,6 +200,71 @@ bool isSharedLibrary(const fs::path& path) {
   return pathExt == kLinuxSharedLibExt || pathExt == kMacOSSharedLibExt;
 }
 
+#ifdef PRESTO_ENABLE_UCX_EXCHANGE
+// Thread driving the UCX Communicator's progress loop. The Communicator itself
+// is a process-lifetime singleton reachable through getInstance(); this only
+// owns the thread, so stopUcxCommunicator() has something to join.
+std::unique_ptr<std::thread> ucxCommunicatorThread;
+#endif
+
+// Starts the UCX exchange listener that serves every other worker's exchange
+// connections. Called only when Velox's 'cudf.exchange' is enabled; a no-op in
+// a build without the UCX exchange, where nothing registers the UCX transport
+// and so no plan can name it.
+void startUcxCommunicator() {
+#ifdef PRESTO_ENABLE_UCX_EXCHANGE
+  if (ucxCommunicatorThread != nullptr) {
+    VLOG(1) << "UCX exchange Communicator already started";
+    return;
+  }
+  auto* systemConfig = SystemConfig::instance();
+  const auto port = systemConfig->cudfExchangeServerPort();
+
+  // Take the readiness future before the listener can accept, then wait on it
+  // once the progress thread is running. Returning as soon as the thread is
+  // spawned would let a task resolve the UCX transport and have
+  // UcxExchangeSource connect before the listener exists, turning a startup
+  // ordering problem into an intermittent query failure.
+  velox::ContinueFuture ready{velox::ContinueFuture::makeEmpty()};
+  auto communicator = velox::ucx_exchange::Communicator::initAndGet(
+      port, systemConfig->discoveryUri().value_or(""), &ready);
+  VELOX_CHECK_NOT_NULL(
+      communicator,
+      "Failed to initialize the UCX exchange Communicator on port {}",
+      port);
+  // An error in run(), such as the port already being in use, would otherwise
+  // escape the thread and std::terminate() the worker without saying why.
+  // Fail with the port and the cause instead.
+  ucxCommunicatorThread = std::make_unique<std::thread>([communicator, port]() {
+    try {
+      communicator->run();
+    } catch (const std::exception& e) {
+      LOG(FATAL) << "UCX exchange Communicator on port " << port
+                 << " failed: " << e.what();
+    }
+  });
+  if (ready.valid()) {
+    std::move(ready).wait();
+  }
+  PRESTO_STARTUP_LOG(INFO) << "UCX exchange Communicator listening on port "
+                           << port;
+#endif
+}
+
+// Stops the UCX exchange listener and joins its thread. Idempotent, and a no-op
+// when startUcxCommunicator() never ran.
+void stopUcxCommunicator() {
+#ifdef PRESTO_ENABLE_UCX_EXCHANGE
+  if (ucxCommunicatorThread == nullptr) {
+    return;
+  }
+  PRESTO_SHUTDOWN_LOG(INFO) << "Stopping the UCX exchange Communicator";
+  velox::ucx_exchange::Communicator::getInstance()->stop();
+  ucxCommunicatorThread->join();
+  ucxCommunicatorThread.reset();
+#endif
+}
+
 void registerVeloxCudf() {
 #ifdef PRESTO_ENABLE_CUDF
   auto& cudfConfig = velox::cudf_velox::CudfConfig::getInstance();
@@ -199,6 +279,19 @@ void registerVeloxCudf() {
     if (cudfConfig.enabled) {
       velox::cudf_velox::registerCudf();
       velox::cudf_velox::registerPrestoFunctions(cudfConfig.functionNamePrefix);
+      if (cudfConfig.exchange) {
+#ifdef PRESTO_ENABLE_UCX_EXCHANGE
+        // registerCudf() has just registered the UCX transport, so a plan can
+        // name it from here on and the listener has to be up before it does.
+        startUcxCommunicator();
+#else
+        PRESTO_STARTUP_LOG(WARNING)
+            << velox::cudf_velox::CudfConfig::kUcxExchange
+            << "=true, but this worker was built without the UCX exchange "
+               "(VELOX_ENABLE_UCX_EXCHANGE=OFF). Nothing registers the UCX "
+               "transport, so exchanges use the in-memory transport.";
+#endif
+      }
       PRESTO_STARTUP_LOG(INFO) << "cuDF is registered.";
     }
   }
@@ -211,6 +304,9 @@ void unregisterVeloxCudf() {
   if (systemConfig->values().contains(
           velox::cudf_velox::CudfConfig::kCudfEnabled) &&
       velox::cudf_velox::CudfConfig::getInstance().enabled) {
+    // Before unregisterCudf(), which drops the UCX transport registrations and
+    // resets the cuDF memory resources the Communicator's buffers come from.
+    stopUcxCommunicator();
     velox::cudf_velox::unregisterCudf();
     PRESTO_SHUTDOWN_LOG(INFO) << "cuDF is unregistered.";
   }
@@ -218,14 +314,12 @@ void unregisterVeloxCudf() {
 }
 
 json::array_t getOptimizedExpressions(
-    const proxygen::HTTPHeaders& httpHeaders,
-    const std::vector<std::unique_ptr<folly::IOBuf>>& body,
+    const std::string& optimizerLevelString,
+    const std::string& timezone,
+    const std::string& sessionStartTime,
+    std::string body,
     folly::Executor* executor,
     velox::memory::MemoryPool* pool) {
-  static constexpr char const* kOptimizerLevelHeader =
-      "X-Presto-Expression-Optimizer-Level";
-  const auto& optimizerLevelString =
-      httpHeaders.getSingleOrEmpty(kOptimizerLevelHeader);
   VELOX_USER_CHECK(
       (optimizerLevelString == kOptimized) ||
           (optimizerLevelString == kEvaluated),
@@ -235,16 +329,8 @@ json::array_t getOptimizedExpressions(
       ? expression::OptimizerLevel::kOptimized
       : expression::OptimizerLevel::kEvaluated;
 
-  static constexpr char const* kTimezoneHeader = "X-Presto-Time-Zone";
-  const auto& timezone = httpHeaders.getSingleOrEmpty(kTimezoneHeader);
-
-  static constexpr char const* kSessionStartTimeHeader =
-      "X-Presto-Session-Start-Time";
-  const auto& sessionStartTime =
-      httpHeaders.getSingleOrEmpty(kSessionStartTimeHeader);
-
   protocol::ExpressionOptimizationRequest request =
-      json::parse(util::extractMessageBody(body));
+      json::parse(std::move(body));
 
   const std::map<std::string, std::string> sessionProperties =
       request.sessionProperties;
@@ -397,10 +483,17 @@ void PrestoServer::run() {
       velox::connector::ConnectorRegistry::findAll<
           velox::connector::hive::HiveConnector>(),
       this);
+  // Initialize memoryChecker_ before any periodic callback that reads it is
+  // registered. PeriodicTaskManager::addTask() hands the callback to
+  // folly::ThreadedRepeatingFunctionRunner::add(), which spawns the thread
+  // right away with initialSleep=0, so by the time addServerPeriodicTasks()
+  // returns the callback can already be running; periodicTaskManager_->
+  // start() does not gate it. Creating the checker here publishes the
+  // final pointer before any task that reads it can fire.
+  createPeriodicMemoryChecker();
   addServerPeriodicTasks();
   addAdditionalPeriodicTasks();
   periodicTaskManager_->start();
-  createPeriodicMemoryChecker();
   if (memoryChecker_ != nullptr) {
     memoryChecker_->start();
   }
@@ -1564,8 +1657,12 @@ void PrestoServer::registerCustomOperators() {
 }
 
 void PrestoServer::registerFunctions() {
-  velox::functions::prestosql::registerAllScalarFunctions(
-      prestoBuiltinFunctionPrefix_);
+  const SystemConfig* FOLLY_NONNULL const systemConfig =
+      SystemConfig::instance();
+  VELOX_CHECK_NOT_NULL(systemConfig);
+  functions::registerPrestoScalarFunctions(
+      prestoBuiltinFunctionPrefix_,
+      !systemConfig->legacyTimestampWithTimezone());
   velox::aggregate::prestosql::registerAllAggregateFunctions(
       prestoBuiltinFunctionPrefix_);
   velox::window::prestosql::registerAllWindowFunctions(
@@ -1582,16 +1679,9 @@ void PrestoServer::registerFunctions() {
       prestoBuiltinFunctionPrefix_);
 #endif
 
-  // Register RPC function stubs so the sidecar's /v1/functions endpoint
-  // exposes them to the coordinator for function discovery.
-  LOG(INFO) << "[RPC] Registering RPC function stubs "
-            << "with namespace prefix '" << prestoBuiltinFunctionPrefix_ << "'";
-  velox::exec::rpc::AsyncRPCFunctionRegistry::registerStubs(
-      prestoBuiltinFunctionPrefix_);
-  LOG(INFO) << "[RPC] Registered stubs for "
-            << velox::exec::rpc::AsyncRPCFunctionRegistry::registeredFunctions()
-                   .size()
-            << " RPC function(s).";
+#ifdef PRESTO_ENABLE_KLL_SKETCH
+  functions::registerAllKllSketchFunctions(prestoBuiltinFunctionPrefix_);
+#endif
 }
 
 void PrestoServer::registerRemoteFunctions() {
@@ -1759,6 +1849,12 @@ void PrestoServer::populateMemAndCPUInfo() {
   RECORD_METRIC_VALUE(
       kCounterMemoryManagerTotalBytes,
       velox::memory::memoryManager()->getTotalBytes());
+
+  // Empty when no checker is installed, so the metric time series stays
+  // absent (not zero) in that case; see PeriodicMemoryChecker::sampleAndRecord.
+  memoryInfo.systemMemoryBytes =
+      memoryChecker_ ? memoryChecker_->sampleAndRecord() : nullptr;
+
   cpuMon_.update();
   checkOverload();
   **memoryInfo_.wlock() = std::move(memoryInfo);
@@ -1844,15 +1940,14 @@ void PrestoServer::checkOverload() {
   // Determine if the server is overloaded. We require both memory and CPU to be
   // not overloaded for some time (continuous period) to consider the server as
   // not overloaded.
-  const uint64_t currentTimeSecs = velox::getCurrentTimeSec();
   if (memOverloaded_ || cpuOverloaded_) {
-    lastOverloadedTimeInSecs_ = currentTimeSecs;
+    lastOverloadedTime_ = std::chrono::steady_clock::now();
   }
-  VELOX_CHECK_GE(currentTimeSecs, lastOverloadedTimeInSecs_);
-  const bool serverOverloaded =
-      ((cpuOverloaded_ || memOverloaded_) ||
-       ((currentTimeSecs - lastOverloadedTimeInSecs_) <
-        systemConfig->workerOverloadedCooldownPeriodSec()));
+  const bool serverOverloaded = (cpuOverloaded_ || memOverloaded_) ||
+      (lastOverloadedTime_.has_value() &&
+       std::chrono::steady_clock::now() - lastOverloadedTime_.value() <
+           std::chrono::seconds(
+               systemConfig->workerOverloadedCooldownPeriodSec()));
 
   if (serverOverloaded && !serverOverloaded_) {
     LOG(WARNING) << "OVERLOAD: Server is overloaded.";
@@ -1938,52 +2033,149 @@ void PrestoServer::registerSidecarEndpoints() {
       });
   httpServer_->registerGet(
       "/v1/functions",
-      [](proxygen::HTTPMessage* /*message*/,
-         const std::vector<std::unique_ptr<folly::IOBuf>>& /*body*/,
-         proxygen::ResponseHandler* downstream) {
-        http::sendOkResponse(downstream, getFunctionsMetadata());
+      [prefix = prestoBuiltinFunctionPrefix_](
+          proxygen::HTTPMessage* /*message*/,
+          const std::vector<std::unique_ptr<folly::IOBuf>>& /*body*/,
+          proxygen::ResponseHandler* downstream) {
+        http::sendOkResponse(
+            downstream, getFunctionsMetadata(prefix, /*catalog=*/std::nullopt));
       });
   httpServer_->registerGet(
       R"(/v1/functions/([^/]+))",
-      [](proxygen::HTTPMessage* /*message*/,
-         const std::vector<std::string>& pathMatch) {
+      [prefix = prestoBuiltinFunctionPrefix_](
+          proxygen::HTTPMessage* /*message*/,
+          const std::vector<std::string>& pathMatch) {
         return new http::CallbackRequestHandler(
-            [catalog = pathMatch[1]](
+            [catalog = pathMatch[1], prefix](
                 proxygen::HTTPMessage* /*message*/,
                 std::vector<std::unique_ptr<folly::IOBuf>>& /*body*/,
                 proxygen::ResponseHandler* downstream) {
-              http::sendOkResponse(downstream, getFunctionsMetadata(catalog));
+              http::sendOkResponse(
+                  downstream, getFunctionsMetadata(prefix, catalog));
             });
       });
   httpServer_->registerPost(
       "/v1/expressions",
       [this](
           proxygen::HTTPMessage* message,
-          const std::vector<std::unique_ptr<folly::IOBuf>>& body,
-          proxygen::ResponseHandler* downstream) {
+          const std::vector<std::string>& /*pathMatch*/) {
+        // Extract header values eagerly: the async closure must not retain a
+        // pointer into the handler object, which may be destroyed before the
+        // CPU-executor task runs.
         const auto& httpHeaders = message->getHeaders();
-        const auto result = getOptimizedExpressions(
-            httpHeaders, body, driverExecutor_.get(), nativeWorkerPool_.get());
-        http::sendOkResponse(downstream, result);
+        auto optimizerLevel =
+            httpHeaders.getSingleOrEmpty(kOptimizerLevelHeader);
+        auto timezone = httpHeaders.getSingleOrEmpty(kTimezoneHeader);
+        auto sessionStartTime =
+            httpHeaders.getSingleOrEmpty(kSessionStartTimeHeader);
+        return new http::CallbackRequestHandler(
+            [this,
+             optimizerLevel = std::move(optimizerLevel),
+             timezone = std::move(timezone),
+             sessionStartTime = std::move(sessionStartTime)](
+                proxygen::HTTPMessage* /*message*/,
+                std::vector<std::unique_ptr<folly::IOBuf>>& body,
+                proxygen::ResponseHandler* downstream,
+                std::shared_ptr<http::CallbackRequestHandlerState>
+                    handlerState) {
+              // Extract body on the I/O thread before dispatching to the CPU
+              // executor, consistent with createOrUpdateTaskImpl.
+              auto bodyStr = util::extractMessageBody(body);
+              folly::via(
+                  httpSrvCpuExecutor_.get(),
+                  [this,
+                   optimizerLevel = std::move(optimizerLevel),
+                   timezone = std::move(timezone),
+                   sessionStartTime = std::move(sessionStartTime),
+                   bodyStr = std::move(bodyStr)]() {
+                    return getOptimizedExpressions(
+                        optimizerLevel,
+                        timezone,
+                        sessionStartTime,
+                        std::move(bodyStr),
+                        driverExecutor_.get(),
+                        nativeWorkerPool_.get());
+                  })
+                  .thenValue([](auto&& result) {
+                    // Serialize on the CPU executor so the I/O thread only
+                    // transmits pre-built bytes.
+                    return util::dumpJson(json(result));
+                  })
+                  .via(
+                      folly::getKeepAliveToken(
+                          folly::EventBaseManager::get()->getEventBase()))
+                  .thenValue([downstream, handlerState](std::string body) {
+                    if (!handlerState->requestExpired()) {
+                      http::sendOkResponse(downstream, body);
+                    }
+                  })
+                  .thenError(
+                      folly::tag_t<std::exception>{},
+                      [downstream, handlerState](auto&& e) {
+                        LOG(ERROR)
+                            << "getOptimizedExpressions error: " << e.what();
+                        if (!handlerState->requestExpired()) {
+                          http::sendErrorResponse(downstream, e.what());
+                        }
+                      });
+            });
       });
 
   httpServer_->registerPost(
       "/v1/velox/plan",
-      [server = this](
-          proxygen::HTTPMessage* message,
-          const std::vector<std::unique_ptr<folly::IOBuf>>& body,
-          proxygen::ResponseHandler* downstream) {
-        std::string planFragmentJson = util::extractMessageBody(body);
-        protocol::PlanConversionResponse response = prestoToVeloxPlanConversion(
-            planFragmentJson,
-            server->nativeWorkerPool_.get(),
-            server->getVeloxPlanValidator());
-        if (response.failures.empty()) {
-          http::sendOkResponse(downstream, json(response));
-        } else {
-          http::sendResponse(
-              downstream, json(response), http::kHttpUnprocessableContent);
-        }
+      [this](
+          proxygen::HTTPMessage* /*message*/,
+          const std::vector<std::string>& /*pathMatch*/) {
+        return new http::CallbackRequestHandler(
+            [this](
+                proxygen::HTTPMessage* /*message*/,
+                std::vector<std::unique_ptr<folly::IOBuf>>& body,
+                proxygen::ResponseHandler* downstream,
+                std::shared_ptr<http::CallbackRequestHandlerState>
+                    handlerState) {
+              auto planFragmentJson = util::extractMessageBody(body);
+              folly::via(
+                  httpSrvCpuExecutor_.get(),
+                  [this, planFragmentJson = std::move(planFragmentJson)]() {
+                    return prestoToVeloxPlanConversion(
+                        planFragmentJson,
+                        nativeWorkerPool_.get(),
+                        getVeloxPlanValidator());
+                  })
+                  .thenValue([](auto&& response) {
+                    // Serialize on the CPU executor so the I/O thread only
+                    // transmits pre-built bytes.
+                    const uint16_t status = response.failures.empty()
+                        ? http::kHttpOk
+                        : http::kHttpUnprocessableContent;
+                    return std::make_pair(
+                        status, util::dumpJson(json(response)));
+                  })
+                  .via(
+                      folly::getKeepAliveToken(
+                          folly::EventBaseManager::get()->getEventBase()))
+                  .thenValue([downstream, handlerState](
+                                 std::pair<uint16_t, std::string> p) {
+                    if (!handlerState->requestExpired()) {
+                      proxygen::ResponseBuilder(downstream)
+                          .status(p.first, "")
+                          .header(
+                              proxygen::HTTP_HEADER_CONTENT_TYPE,
+                              http::kMimeTypeApplicationJson)
+                          .body(p.second)
+                          .sendWithEOM();
+                    }
+                  })
+                  .thenError(
+                      folly::tag_t<std::exception>{},
+                      [downstream, handlerState](auto&& e) {
+                        LOG(ERROR) << "prestoToVeloxPlanConversion error: "
+                                   << e.what();
+                        if (!handlerState->requestExpired()) {
+                          http::sendErrorResponse(downstream, e.what());
+                        }
+                      });
+            });
       });
 }
 
@@ -2000,7 +2192,7 @@ protocol::NodeStatus PrestoServer::fetchNodeStatus() {
   const int64_t nonHeapUsed = 0;
 
   // In-memory AsyncDataCache footprint (evictable/reclaimable), sampled off the
-  // serving path by populateMemAndCPUInfo() — read the cached value here so the
+  // serving path by populateMemAndCPUInfo(); read the cached value here so the
   // refreshStats() cache-shard walk never runs on the /v1/status poll path.
   const int64_t asyncDataCacheBytes =
       asyncDataCacheBytes_.load(std::memory_order_relaxed);

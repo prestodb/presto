@@ -94,6 +94,7 @@ import com.facebook.presto.spi.type.UnknownTypeException;
 import com.facebook.presto.sql.ExpressionUtils;
 import com.facebook.presto.sql.MaterializedViewUtils;
 import com.facebook.presto.sql.analyzer.Analysis.MergeAnalysis;
+import com.facebook.presto.sql.analyzer.Analysis.ResolvedWindow;
 import com.facebook.presto.sql.analyzer.Analysis.TableArgumentAnalysis;
 import com.facebook.presto.sql.analyzer.Analysis.TableFunctionInvocationAnalysis;
 import com.facebook.presto.sql.analyzer.procedure.TableDataRewriteAnalysisContext;
@@ -226,7 +227,10 @@ import com.facebook.presto.sql.tree.Use;
 import com.facebook.presto.sql.tree.Values;
 import com.facebook.presto.sql.tree.WhenClause;
 import com.facebook.presto.sql.tree.Window;
+import com.facebook.presto.sql.tree.WindowDefinition;
 import com.facebook.presto.sql.tree.WindowFrame;
+import com.facebook.presto.sql.tree.WindowReference;
+import com.facebook.presto.sql.tree.WindowSpecification;
 import com.facebook.presto.sql.tree.With;
 import com.facebook.presto.sql.tree.WithQuery;
 import com.facebook.presto.sql.util.AstUtils;
@@ -247,6 +251,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -257,11 +262,16 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static com.facebook.presto.SystemSessionProperties.LEGACY_TIMESTAMP_WITH_TIMEZONE;
+import static com.facebook.presto.SystemSessionProperties.MATERIALIZED_VIEW_AGGREGATION_MERGE_STRATEGY_VALIDATION_ENABLED;
 import static com.facebook.presto.SystemSessionProperties.getMaxGroupingSets;
 import static com.facebook.presto.SystemSessionProperties.isAllowWindowOrderByLiterals;
 import static com.facebook.presto.SystemSessionProperties.isAlwaysAnalyzeCreateTableQueryEnabled;
 import static com.facebook.presto.SystemSessionProperties.isLegacyMaterializedViews;
+import static com.facebook.presto.SystemSessionProperties.isLegacyTimestampWithTimezone;
+import static com.facebook.presto.SystemSessionProperties.isMaterializedViewAggregationMergeStrategyValidationEnabled;
 import static com.facebook.presto.SystemSessionProperties.isMaterializedViewDataConsistencyEnabled;
+import static com.facebook.presto.SystemSessionProperties.isMaterializedViewOnMaterializedViewEnabled;
 import static com.facebook.presto.SystemSessionProperties.isMaterializedViewPartitionFilteringEnabled;
 import static com.facebook.presto.common.RuntimeMetricName.SKIP_READING_FROM_MATERIALIZED_VIEW_COUNT;
 import static com.facebook.presto.common.RuntimeUnit.NONE;
@@ -287,6 +297,8 @@ import static com.facebook.presto.spi.StandardWarningCode.SEMANTIC_WARNING;
 import static com.facebook.presto.spi.analyzer.AccessControlRole.TABLE_CREATE;
 import static com.facebook.presto.spi.analyzer.AccessControlRole.TABLE_DELETE;
 import static com.facebook.presto.spi.analyzer.AccessControlRole.TABLE_INSERT;
+import static com.facebook.presto.spi.connector.ConnectorCapabilities.SUPPORTS_MATERIALIZED_VIEW_ON_MATERIALIZED_VIEW;
+import static com.facebook.presto.spi.connector.ConnectorCapabilities.SUPPORTS_UNKNOWN_COLUMN_TYPE;
 import static com.facebook.presto.spi.connector.ConnectorTableVersion.VersionOperator;
 import static com.facebook.presto.spi.connector.ConnectorTableVersion.VersionType;
 import static com.facebook.presto.spi.function.FunctionKind.AGGREGATE;
@@ -331,12 +343,16 @@ import static com.facebook.presto.sql.analyzer.SemanticErrorCode.DUPLICATE_COLUM
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.DUPLICATE_PARAMETER_NAME;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.DUPLICATE_PROPERTY;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.DUPLICATE_RELATION;
+import static com.facebook.presto.sql.analyzer.SemanticErrorCode.DUPLICATE_WINDOW_NAME;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.FUNCTION_NOT_FOUND;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.INVALID_FUNCTION_NAME;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.INVALID_OFFSET_ROW_COUNT;
+import static com.facebook.presto.sql.analyzer.SemanticErrorCode.INVALID_ORDER_BY;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.INVALID_ORDINAL;
+import static com.facebook.presto.sql.analyzer.SemanticErrorCode.INVALID_PARTITION_BY;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.INVALID_PROCEDURE_ARGUMENTS;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.INVALID_WINDOW_FRAME;
+import static com.facebook.presto.sql.analyzer.SemanticErrorCode.INVALID_WINDOW_REFERENCE;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.MATERIALIZED_VIEW_ALREADY_EXISTS;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.MATERIALIZED_VIEW_IS_RECURSIVE;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.MISMATCHED_COLUMN_ALIASES;
@@ -393,7 +409,8 @@ import static com.facebook.presto.sql.tree.TableVersionExpression.TableVersionTy
 import static com.facebook.presto.sql.tree.TableVersionExpression.TableVersionType.VERSION;
 import static com.facebook.presto.util.AnalyzerUtil.createParsingOptions;
 import static com.facebook.presto.util.MetadataUtils.getMaterializedViewDefinition;
-import static com.facebook.presto.util.MetadataUtils.getTableColumnsMetadata;
+import static com.facebook.presto.util.MetadataUtils.getTableColumnsMetadataByHandle;
+import static com.facebook.presto.util.MetadataUtils.getTableColumnsMetadataByName;
 import static com.facebook.presto.util.MetadataUtils.getViewDefinition;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkState;
@@ -426,6 +443,7 @@ class StatementAnalyzer
             QualifiedObjectName.valueOf(JAVA_BUILTIN_NAMESPACE, "current_time"),
             QualifiedObjectName.valueOf(JAVA_BUILTIN_NAMESPACE, "localtime"),
             QualifiedObjectName.valueOf(JAVA_BUILTIN_NAMESPACE, "localtimestamp"));
+    private static final int MAX_MATERIALIZED_VIEW_SOURCE_DEPTH = 4;
     private final Analysis analysis;
     private final Metadata metadata;
     private final FunctionAndTypeResolver functionAndTypeResolver;
@@ -527,7 +545,7 @@ class StatementAnalyzer
 
             analysis.setUpdateInfo(insert.getUpdateInfo());
 
-            TableColumnMetadata tableColumnsMetadata = getTableColumnsMetadata(session, metadataResolver, metadataHandle, targetTable);
+            TableColumnMetadata tableColumnsMetadata = getTableColumnsMetadataByName(session, metadataResolver, metadataHandle, targetTable);
             // verify the insert destination columns match the query
 
             analysis.addAccessControlCheckForTable(TABLE_INSERT, new AccessControlInfoForTable(accessControl, session.getIdentity(), session.getTransactionId(), session.getAccessControlContext(), targetTable));
@@ -749,7 +767,7 @@ class StatementAnalyzer
                 throw new SemanticException(NOT_SUPPORTED, node, "Delete from table with row filter is not supported");
             }
 
-            TableColumnMetadata tableColumnsMetadata = getTableColumnsMetadata(session, metadataResolver, analysis.getMetadataHandle(), tableName);
+            TableColumnMetadata tableColumnsMetadata = getTableColumnsMetadataByName(session, metadataResolver, analysis.getMetadataHandle(), tableName);
             List<ColumnMetadata> columnsMetadata = tableColumnsMetadata.getColumnsMetadata();
             if (!accessControl.getColumnMasks(session.getRequiredTransactionId(), session.getIdentity(), session.getAccessControlContext(), tableName, columnsMetadata).isEmpty()) {
                 throw new SemanticException(NOT_SUPPORTED, node, "Delete from table with column mask is not supported");
@@ -833,13 +851,14 @@ class StatementAnalyzer
             Scope queryScope = process(node.getQuery(), scope);
 
             ImmutableList.Builder<OutputColumnMetadata> outputColumns = ImmutableList.builder();
+            boolean allowUnknownColumnType = supportsUnknownColumnType(targetTable);
 
             if (node.getColumnAliases().isPresent()) {
                 validateColumnAliases(node.getColumnAliases().get(), queryScope.getRelationType().getVisibleFieldCount());
                 int aliasPosition = 0;
                 // analyze only column types in subquery if column alias exists
                 for (Field field : queryScope.getRelationType().getVisibleFields()) {
-                    if (field.getType().equals(UNKNOWN)) {
+                    if (!allowUnknownColumnType && field.getType().equals(UNKNOWN)) {
                         throw new SemanticException(COLUMN_TYPE_UNKNOWN, node, "Column type is unknown at position %s", queryScope.getRelationType().indexOf(field) + 1);
                     }
                     String columnName = node.getColumnAliases().get().get(aliasPosition).getValue();
@@ -848,7 +867,7 @@ class StatementAnalyzer
                 }
             }
             else {
-                validateColumns(node, queryScope.getRelationType());
+                validateColumns(node, queryScope.getRelationType(), allowUnknownColumnType);
                 queryScope.getRelationType().getVisibleFields().stream()
                         .map(this::createOutputColumn)
                         .forEach(outputColumns::add);
@@ -1007,7 +1026,7 @@ class StatementAnalyzer
                     warningCollector);
             queryAnalyzer.analyze(refreshQuery, Scope.create());
 
-            TableColumnMetadata tableColumnsMetadata = getTableColumnsMetadata(session, metadataResolver, analysis.getMetadataHandle(), viewName);
+            TableColumnMetadata tableColumnsMetadata = getTableColumnsMetadataByName(session, metadataResolver, analysis.getMetadataHandle(), viewName);
             TableHandle tableHandle = tableColumnsMetadata.getTableHandle()
                     .orElseThrow(() -> new SemanticException(MISSING_MATERIALIZED_VIEW, node, "Materialized view '%s' does not exist", viewName));
 
@@ -1574,6 +1593,7 @@ class StatementAnalyzer
                             Optional.of(filterExpression),
                             Optional.empty(),
                             Optional.empty(),
+                            ImmutableList.of(),
                             Optional.empty(),
                             Optional.empty(),
                             Optional.empty());
@@ -1605,6 +1625,11 @@ class StatementAnalyzer
 
         private void validateColumns(Statement node, RelationType descriptor)
         {
+            validateColumns(node, descriptor, false);
+        }
+
+        private void validateColumns(Statement node, RelationType descriptor, boolean allowUnknownColumnType)
+        {
             // verify that all column names are specified and unique
             // TODO: collect errors and return them all at once
             Set<String> names = new HashSet<>();
@@ -1616,10 +1641,20 @@ class StatementAnalyzer
                 if (!names.add(fieldName.get())) {
                     throw new SemanticException(DUPLICATE_COLUMN_NAME, node, "Column name '%s' specified more than once", fieldName.get());
                 }
-                if (field.getType().equals(UNKNOWN)) {
+                if (!allowUnknownColumnType && field.getType().equals(UNKNOWN)) {
                     throw new SemanticException(COLUMN_TYPE_UNKNOWN, node, "Column type is unknown: %s", fieldName.get());
                 }
             }
+        }
+
+        /**
+         * A connector that can store a column of the unknown type keeps a null column of a CREATE TABLE AS SELECT as
+         * such, instead of requiring it to be cast to a concrete type.
+         */
+        private boolean supportsUnknownColumnType(QualifiedObjectName tableName)
+        {
+            ConnectorId connectorId = getConnectorIdOrThrow(session, metadata, tableName.getCatalogName());
+            return metadata.getConnectorCapabilities(session, connectorId).contains(SUPPORTS_UNKNOWN_COLUMN_TYPE);
         }
 
         private void validateColumnAliases(List<Identifier> columnAliases, int sourceColumnSize)
@@ -1641,20 +1676,168 @@ class StatementAnalyzer
             }
         }
 
-        private void validateBaseTables(List<Table> baseTables, Node node)
+        private void validateBaseTables(List<Table> baseTables, CreateMaterializedView node)
         {
+            boolean allowMaterializedViewSources = isMaterializedViewOnMaterializedViewEnabled(session);
+            boolean hasMaterializedViewSource = false;
+            QualifiedObjectName targetName = createQualifiedObjectName(session, node, node.getName(), metadata);
+
             for (Table baseTable : baseTables) {
                 QualifiedObjectName baseName = createQualifiedObjectName(session, baseTable, baseTable.getName(), metadata);
 
-                Optional<MaterializedViewDefinition> optionalMaterializedView = getMaterializedViewDefinition(session, metadataResolver, analysis.getMetadataHandle(), baseName);
-                if (optionalMaterializedView.isPresent()) {
+                Optional<MaterializedViewDefinition> sourceMaterializedView = getMaterializedViewDefinition(session, metadataResolver, analysis.getMetadataHandle(), baseName);
+                if (!sourceMaterializedView.isPresent()) {
+                    continue;
+                }
+                hasMaterializedViewSource = true;
+                if (!allowMaterializedViewSources) {
                     throw new SemanticException(
                             NOT_SUPPORTED,
                             baseTable,
                             "%s on a materialized view %s is not supported.",
                             node.getClass().getSimpleName(), baseName);
                 }
+                validateMaterializedViewOnMaterializedViewConnector(targetName, baseTable);
+                validateMaterializedViewSourceChain(baseName, sourceMaterializedView, baseTable, targetName, new LinkedHashSet<>(), 1);
             }
+            if (hasMaterializedViewSource) {
+                validateMaterializedViewSourceGroupingElements(targetName, node.getQuery(), node);
+            }
+            if (hasMaterializedViewSource && !isMaterializedViewAggregationMergeStrategyValidationEnabled(session)) {
+                warningCollector.add(new PrestoWarning(
+                        SEMANTIC_WARNING,
+                        format("Materialized view aggregation merge strategy validation is disabled by session property %s; the creator is responsible for using decomposable aggregates and correct merge functions", MATERIALIZED_VIEW_AGGREGATION_MERGE_STRATEGY_VALIDATION_ENABLED)));
+            }
+        }
+
+        private void validateMaterializedViewOnMaterializedViewConnector(QualifiedObjectName tableName, Node node)
+        {
+            ConnectorId connectorId = getConnectorIdOrThrow(session, metadata, tableName.getCatalogName());
+            if (!metadata.getConnectorCapabilities(session, connectorId).contains(SUPPORTS_MATERIALIZED_VIEW_ON_MATERIALIZED_VIEW)) {
+                throw new SemanticException(
+                        NOT_SUPPORTED,
+                        node,
+                        "Catalog %s does not support materialized views over materialized views",
+                        tableName.getCatalogName());
+            }
+        }
+
+        /**
+         * Walks the materialized view chain below a source view. Every materialized view must use
+         * the target catalog and advertise connector support. Cycles and chains deeper than
+         * {@link #MAX_MATERIALIZED_VIEW_SOURCE_DEPTH} are rejected because a cycle has no valid
+         * refresh order and each additional level compounds staleness.
+         */
+        private void validateMaterializedViewSourceChain(
+                QualifiedObjectName sourceName,
+                Optional<MaterializedViewDefinition> sourceMaterializedView,
+                Table baseTable,
+                QualifiedObjectName targetName,
+                LinkedHashSet<QualifiedObjectName> pathSoFar,
+                int depth)
+        {
+            if (targetName.equals(sourceName)) {
+                throw new SemanticException(
+                        NOT_SUPPORTED,
+                        baseTable,
+                        "Materialized view %s cannot depend on itself", sourceName);
+            }
+            if (!pathSoFar.add(sourceName)) {
+                throw new SemanticException(
+                        NOT_SUPPORTED,
+                        baseTable,
+                        "Materialized view %s participates in a dependency cycle: %s", sourceName, pathSoFar);
+            }
+            if (depth > MAX_MATERIALIZED_VIEW_SOURCE_DEPTH) {
+                throw new SemanticException(
+                        NOT_SUPPORTED,
+                        baseTable,
+                        "Materialized view source chain %s exceeds the maximum supported depth of %s",
+                        pathSoFar,
+                        MAX_MATERIALIZED_VIEW_SOURCE_DEPTH);
+            }
+
+            if (sourceMaterializedView.isPresent()) {
+                Statement sourceStatement = sqlParser.createStatement(
+                        sourceMaterializedView.get().getOriginalSql(),
+                        createParsingOptions(session, warningCollector));
+                if (sourceStatement instanceof Query) {
+                    validateMaterializedViewSourceGroupingElements(sourceName, (Query) sourceStatement, baseTable);
+                }
+                validateMaterializedViewOnMaterializedViewConnector(sourceName, baseTable);
+                if (!targetName.getCatalogName().equals(sourceName.getCatalogName())) {
+                    throw new SemanticException(
+                            NOT_SUPPORTED,
+                            baseTable,
+                            "Materialized view %s cannot depend on materialized view %s in a different catalog",
+                            targetName,
+                            sourceName);
+                }
+
+                List<SchemaTableName> sources = sourceMaterializedView.get().getBaseTables();
+                Optional<List<String>> sourceCatalogs = sourceMaterializedView.get().getBaseTableCatalogs();
+                if (!sourceCatalogs.isPresent() && !sources.isEmpty()) {
+                    throw new SemanticException(
+                            NOT_SUPPORTED,
+                            baseTable,
+                            "Materialized view %s has no base-table catalog metadata",
+                            sourceName);
+                }
+                if (sourceCatalogs.isPresent() && sourceCatalogs.get().size() != sources.size()) {
+                    throw new SemanticException(
+                            NOT_SUPPORTED,
+                            baseTable,
+                            "Materialized view %s has %s base tables but %s base-table catalogs",
+                            sourceName,
+                            sources.size(),
+                            sourceCatalogs.get().size());
+                }
+                for (int i = 0; i < sources.size(); i++) {
+                    String catalog = sourceCatalogs.get().get(i);
+                    QualifiedObjectName childSourceName = new QualifiedObjectName(catalog, sources.get(i).getSchemaName(), sources.get(i).getTableName());
+                    validateMaterializedViewSourceChain(
+                            childSourceName,
+                            getMaterializedViewDefinition(session, metadataResolver, analysis.getMetadataHandle(), childSourceName),
+                            baseTable,
+                            targetName,
+                            pathSoFar,
+                            depth + 1);
+                }
+            }
+            pathSoFar.remove(sourceName);
+        }
+
+        private void validateMaterializedViewSourceGroupingElements(QualifiedObjectName viewName, Query query, Node errorNode)
+        {
+            new DefaultTraversalVisitor<Void, Void>()
+            {
+                private Void rejectComplexGroupingElement()
+                {
+                    throw new SemanticException(
+                            NOT_SUPPORTED,
+                            errorNode,
+                            "Materialized view %s uses GROUPING SETS, ROLLUP, or CUBE, which are not supported in a materialized view source chain",
+                            viewName);
+                }
+
+                @Override
+                protected Void visitCube(Cube node, Void context)
+                {
+                    return rejectComplexGroupingElement();
+                }
+
+                @Override
+                protected Void visitRollup(Rollup node, Void context)
+                {
+                    return rejectComplexGroupingElement();
+                }
+
+                @Override
+                protected Void visitGroupingSets(GroupingSets node, Void context)
+                {
+                    return rejectComplexGroupingElement();
+                }
+            }.process(query, null);
         }
 
         @Override
@@ -2468,10 +2651,19 @@ class StatementAnalyzer
                 }
             }
 
-            TableColumnMetadata tableColumnsMetadata = getTableColumnsMetadata(session, metadataResolver, analysis.getMetadataHandle(), name);
-            List<ColumnMetadata> columnsMetadata = tableColumnsMetadata.getColumnsMetadata();
+            // The lookup by name reports a missing catalog, schema or table, and gives the handle
+            // of a read without a version.
+            TableColumnMetadata tableColumnsMetadata = getTableColumnsMetadataByName(session, metadataResolver, analysis.getMetadataHandle(), name);
             Optional<TableHandle> tableHandle = getTableHandle(tableColumnsMetadata, table, name, scope);
 
+            if (table.getTableVersionExpression().isPresent() && tableHandle.isPresent()) {
+                // The columns of the version asked for can differ from the current ones, because a
+                // connector is free to record a schema per version and a schema change need not
+                // produce a new version. Only the handle knows the version, so ask through it.
+                tableColumnsMetadata = getTableColumnsMetadataByHandle(session, metadataResolver, tableHandle.get());
+            }
+
+            List<ColumnMetadata> columnsMetadata = tableColumnsMetadata.getColumnsMetadata();
             Map<String, ColumnHandle> columnHandles = tableColumnsMetadata.getColumnHandles();
 
             // TODO: discover columns lazily based on where they are needed (to support connectors that can't enumerate all tables)
@@ -2610,7 +2802,7 @@ class StatementAnalyzer
         private Scope getScopeFromTable(Table table, Optional<Scope> scope)
         {
             QualifiedObjectName tableName = createQualifiedObjectName(session, table, table.getName(), metadata);
-            TableColumnMetadata tableColumnsMetadata = getTableColumnsMetadata(session, metadataResolver, analysis.getMetadataHandle(), tableName);
+            TableColumnMetadata tableColumnsMetadata = getTableColumnsMetadataByName(session, metadataResolver, analysis.getMetadataHandle(), tableName);
 
             // TODO: discover columns lazily based on where they are needed (to support connectors that can't enumerate all tables)
             ImmutableList.Builder<Field> fields = ImmutableList.builder();
@@ -2913,6 +3105,7 @@ class StatementAnalyzer
                     materializedViewScanFilter,
                     Optional.empty(),
                     Optional.empty(),
+                    ImmutableList.of(),
                     Optional.empty(),
                     Optional.empty(),
                     Optional.empty());
@@ -3255,6 +3448,12 @@ class StatementAnalyzer
             analysis.setCurrentSubquery(node);
             Scope sourceScope = analyzeFrom(node, scope);
 
+            // Windows must be resolved before any expression that may contain a window function is
+            // analyzed. Window definitions are analyzed in the source scope so that, when a window
+            // function appears in ORDER BY, the predefined window parts still resolve to source symbols.
+            analyzeWindowDefinitions(node, sourceScope);
+            resolveFunctionCallWindows(node);
+
             if (node.getWhere().isPresent()) {
                 Expression predicate = node.getWhere().get();
                 // If analysis already contains where clause information for this node, analyzeWhere
@@ -3311,6 +3510,23 @@ class StatementAnalyzer
 
             List<Expression> sourceExpressions = new ArrayList<>(outputExpressions);
             node.getHaving().ifPresent(sourceExpressions::add);
+            // Windows declared in the WINDOW clause obey the same grouping rules as inline ones.
+            // The specification is taken as written, so a refining window only contributes what it adds.
+            for (WindowDefinition windowDefinition : node.getWindows()) {
+                WindowSpecification window = windowDefinition.getWindow();
+                sourceExpressions.addAll(window.getPartitionBy());
+                getSortItemsFromOrderBy(window.getOrderBy()).stream()
+                        .map(SortItem::getSortKey)
+                        .forEach(sourceExpressions::add);
+                window.getFrame()
+                        .map(WindowFrame::getStart)
+                        .flatMap(FrameBound::getValue)
+                        .ifPresent(sourceExpressions::add);
+                window.getFrame()
+                        .flatMap(WindowFrame::getEnd)
+                        .flatMap(FrameBound::getValue)
+                        .ifPresent(sourceExpressions::add);
+            }
 
             analyzeGroupingOperations(node, sourceExpressions, orderByExpressions);
             List<FunctionCall> aggregates = analyzeAggregations(node, sourceExpressions, orderByExpressions);
@@ -3608,7 +3824,7 @@ class StatementAnalyzer
                 throw new SemanticException(NOT_SUPPORTED, update, "Updating into materialized views is not supported");
             }
 
-            TableColumnMetadata tableMetadata = getTableColumnsMetadata(session, metadataResolver, metadataHandle, tableName);
+            TableColumnMetadata tableMetadata = getTableColumnsMetadataByName(session, metadataResolver, metadataHandle, tableName);
 
             List<ColumnMetadata> allColumns = tableMetadata.getColumnsMetadata();
 
@@ -3643,7 +3859,22 @@ class StatementAnalyzer
                     warningCollector);
 
             Scope tableScope = analyzer.analyze(table, scope);
-            update.getWhere().ifPresent(where -> analyzeWhere(update, tableScope, where));
+            Optional<RowExpression> updateScopePredicate = update.getWhere().map(whereExpression -> {
+                analyzeWhere(update, tableScope, whereExpression);
+                try {
+                    return SqlToRowExpressionTranslator.translate(
+                            whereExpression,
+                            analysis.getTypes(),
+                            ImmutableMap.of(),
+                            metadata.getFunctionAndTypeManager(),
+                            session);
+                }
+                catch (Exception e) {
+                    // Returns Optional.empty() if the WHERE condition cannot be translated.
+                    return null;
+                }
+            });
+            analysis.setWritePredicateScope(updateScopePredicate);
 
             ImmutableList.Builder<ExpressionAnalysis> analysesBuilder = ImmutableList.builder();
             ImmutableList.Builder<Type> expressionTypesBuilder = ImmutableList.builder();
@@ -3690,7 +3921,7 @@ class StatementAnalyzer
                 throw new SemanticException(NOT_SUPPORTED, merge, "Merging into materialized views is not supported");
             }
 
-            TableColumnMetadata targetTableColumnsMetadata = getTableColumnsMetadata(session, metadataResolver, metadataHandle, targetTableQualifiedName);
+            TableColumnMetadata targetTableColumnsMetadata = getTableColumnsMetadataByName(session, metadataResolver, metadataHandle, targetTableQualifiedName);
 
             TableHandle targetTableHandle = targetTableColumnsMetadata.getTableHandle()
                     .orElseThrow(() -> new SemanticException(MISSING_TABLE, targetTable, "Table '%s' does not exist", targetTableQualifiedName));
@@ -4126,6 +4357,146 @@ class StatementAnalyzer
             return createAndAssignScope(node, scope, fields);
         }
 
+        private void analyzeWindowDefinitions(QuerySpecification node, Scope scope)
+        {
+            for (WindowDefinition windowDefinition : node.getWindows()) {
+                String canonicalName = windowDefinition.getName().getValueLowerCase();
+
+                if (analysis.getWindowDefinition(node, canonicalName) != null) {
+                    throw new SemanticException(DUPLICATE_WINDOW_NAME, windowDefinition, "WINDOW name '%s' specified more than once", windowDefinition.getName().getValue());
+                }
+
+                ResolvedWindow resolvedWindow = resolveWindowSpecification(node, windowDefinition.getWindow());
+
+                List<FunctionCall> nestedWindowFunctions = extractWindowFunctions(windowParts(resolvedWindow));
+                if (!nestedWindowFunctions.isEmpty()) {
+                    throw new SemanticException(NESTED_WINDOW, windowDefinition, "Cannot nest window functions inside window specification");
+                }
+
+                // Analyze the window only after it is resolved, because resolution can supply properties that
+                // the remaining analysis depends on, such as the ORDER BY required for frame analysis.
+                analyzeWindow(node, resolvedWindow, scope, windowDefinition.getWindow());
+
+                // A frame declared here is validated here rather than at every use, mirroring how the
+                // frame of an inline window specification is validated in analyzeWindowFunctions.
+                if (resolvedWindow.getFrame().isPresent() && !resolvedWindow.isFrameInherited()) {
+                    analyzeWindowFrame(resolvedWindow.getFrame().get());
+                }
+
+                analysis.addWindowDefinition(node, canonicalName, resolvedWindow);
+            }
+        }
+
+        private ResolvedWindow resolveWindowSpecification(QuerySpecification querySpecification, Window window)
+        {
+            if (window instanceof WindowReference) {
+                WindowReference windowReference = (WindowReference) window;
+                ResolvedWindow referencedWindow = getReferencedWindow(querySpecification, windowReference.getName());
+
+                return new ResolvedWindow(
+                        referencedWindow.getPartitionBy(),
+                        referencedWindow.getOrderBy(),
+                        referencedWindow.getFrame(),
+                        !referencedWindow.getPartitionBy().isEmpty(),
+                        referencedWindow.getOrderBy().isPresent(),
+                        referencedWindow.getFrame().isPresent());
+            }
+
+            WindowSpecification windowSpecification = (WindowSpecification) window;
+
+            if (!windowSpecification.getExistingWindowName().isPresent()) {
+                return new ResolvedWindow(windowSpecification.getPartitionBy(), windowSpecification.getOrderBy(), windowSpecification.getFrame(), false, false, false);
+            }
+
+            Identifier referencedName = windowSpecification.getExistingWindowName().get();
+            ResolvedWindow referencedWindow = getReferencedWindow(querySpecification, referencedName);
+
+            if (!windowSpecification.getPartitionBy().isEmpty()) {
+                throw new SemanticException(INVALID_PARTITION_BY, windowSpecification.getPartitionBy().get(0), "WINDOW specification with named WINDOW reference cannot specify PARTITION BY");
+            }
+            if (windowSpecification.getOrderBy().isPresent() && referencedWindow.getOrderBy().isPresent()) {
+                throw new SemanticException(INVALID_ORDER_BY, windowSpecification.getOrderBy().get(), "Cannot specify ORDER BY if referenced named WINDOW specifies ORDER BY");
+            }
+            if (referencedWindow.getFrame().isPresent()) {
+                throw new SemanticException(INVALID_WINDOW_REFERENCE, referencedName, "Cannot reference named WINDOW containing frame specification");
+            }
+
+            Optional<OrderBy> orderBy = windowSpecification.getOrderBy();
+            boolean orderByInherited = false;
+            if (!orderBy.isPresent() && referencedWindow.getOrderBy().isPresent()) {
+                orderBy = referencedWindow.getOrderBy();
+                orderByInherited = true;
+            }
+
+            List<Expression> partitionBy = windowSpecification.getPartitionBy();
+            boolean partitionByInherited = false;
+            if (!referencedWindow.getPartitionBy().isEmpty()) {
+                partitionBy = referencedWindow.getPartitionBy();
+                partitionByInherited = true;
+            }
+
+            return new ResolvedWindow(partitionBy, orderBy, windowSpecification.getFrame(), partitionByInherited, orderByInherited, false);
+        }
+
+        private ResolvedWindow getReferencedWindow(QuerySpecification querySpecification, Identifier name)
+        {
+            ResolvedWindow referencedWindow = analysis.getWindowDefinition(querySpecification, name.getValueLowerCase());
+            if (referencedWindow == null) {
+                throw new SemanticException(INVALID_WINDOW_REFERENCE, name, "Cannot resolve WINDOW name %s", name.getValue());
+            }
+
+            return referencedWindow;
+        }
+
+        private void analyzeWindow(QuerySpecification querySpecification, ResolvedWindow window, Scope scope, Node originalNode)
+        {
+            ExpressionAnalysis expressionAnalysis = ExpressionAnalyzer.analyzeWindow(
+                    session,
+                    metadata,
+                    accessControl,
+                    sqlParser,
+                    scope,
+                    analysis,
+                    warningCollector,
+                    window,
+                    originalNode);
+            analysis.recordSubqueries(querySpecification, expressionAnalysis);
+        }
+
+        private void resolveFunctionCallWindows(QuerySpecification querySpecification)
+        {
+            ImmutableList.Builder<Expression> expressions = ImmutableList.builder();
+
+            // Only SELECT and ORDER BY expressions may contain window functions
+            for (SelectItem item : querySpecification.getSelect().getSelectItems()) {
+                if (item instanceof SingleColumn) {
+                    expressions.add(((SingleColumn) item).getExpression());
+                }
+            }
+            for (SortItem sortItem : getSortItemsFromOrderBy(querySpecification.getOrderBy())) {
+                expressions.add(sortItem.getSortKey());
+            }
+
+            for (FunctionCall windowFunction : extractWindowFunctions(expressions.build())) {
+                analysis.setWindow(windowFunction, resolveWindowSpecification(querySpecification, windowFunction.getWindow().get()));
+            }
+        }
+
+        private List<Node> windowParts(ResolvedWindow window)
+        {
+            ImmutableList.Builder<Node> parts = ImmutableList.builder();
+            if (!window.isPartitionByInherited()) {
+                parts.addAll(window.getPartitionBy());
+            }
+            if (!window.isOrderByInherited()) {
+                window.getOrderBy().ifPresent(orderBy -> parts.addAll(orderBy.getSortItems()));
+            }
+            if (!window.isFrameInherited()) {
+                window.getFrame().ifPresent(parts::add);
+            }
+            return parts.build();
+        }
+
         private void analyzeWindowFunctions(QuerySpecification node, List<Expression> outputExpressions, List<Expression> orderByExpressions)
         {
             analysis.setWindowFunctions(node, analyzeWindowFunctions(node, outputExpressions));
@@ -4152,7 +4523,8 @@ class StatementAnalyzer
                     throw new SemanticException(NOT_SUPPORTED, windowFunction, "Window function with ORDER BY is not supported");
                 }
 
-                Window window = windowFunction.getWindow().get();
+                ResolvedWindow window = analysis.getWindow(windowFunction);
+                checkState(window != null, "no resolved window for: %s", windowFunction);
                 if (window.getOrderBy().filter(orderBy -> orderBy.getSortItems().stream().anyMatch(item -> item.getSortKey() instanceof Literal)).isPresent()) {
                     if (isAllowWindowOrderByLiterals(session)) {
                         warningCollector.add(
@@ -4173,9 +4545,7 @@ class StatementAnalyzer
 
                 ImmutableList.Builder<Node> toExtract = ImmutableList.builder();
                 toExtract.addAll(windowFunction.getArguments());
-                toExtract.addAll(window.getPartitionBy());
-                window.getOrderBy().ifPresent(orderBy -> toExtract.addAll(orderBy.getSortItems()));
-                window.getFrame().ifPresent(toExtract::add);
+                toExtract.addAll(windowParts(window));
 
                 List<FunctionCall> nestedWindowFunctions = extractWindowFunctions(toExtract.build());
 
@@ -4189,7 +4559,7 @@ class StatementAnalyzer
                     throw new SemanticException(NOT_SUPPORTED, node, "DISTINCT in window function parameters not yet supported: %s", windowFunction);
                 }
 
-                if (window.getFrame().isPresent()) {
+                if (window.getFrame().isPresent() && !window.isFrameInherited()) {
                     analyzeWindowFrame(window.getFrame().get());
                 }
 
@@ -4828,11 +5198,11 @@ class StatementAnalyzer
                 protected Void visitFunctionCall(FunctionCall node, Void context)
                 {
                     if (node.getWindow().isPresent()) {
-                        Window window = node.getWindow().get();
-                        for (Expression partitionExpr : window.getPartitionBy()) {
+                        ResolvedWindow window = analysis.getWindow(node);
+                        for (Expression partitionExpr : window == null ? ImmutableList.<Expression>of() : window.getPartitionBy()) {
                             collectColumnRefsInto(partitionExpr, TransformationSubtype.WINDOW, target);
                         }
-                        window.getOrderBy().ifPresent(orderBy -> {
+                        (window == null ? Optional.<OrderBy>empty() : window.getOrderBy()).ifPresent(orderBy -> {
                             for (SortItem sortItem : orderBy.getSortItems()) {
                                 collectColumnRefsInto(sortItem.getSortKey(), TransformationSubtype.WINDOW, target);
                             }
@@ -4981,11 +5351,11 @@ class StatementAnalyzer
                 protected Void visitFunctionCall(FunctionCall node, Void context)
                 {
                     if (node.getWindow().isPresent()) {
-                        Window window = node.getWindow().get();
-                        for (Expression partitionExpr : window.getPartitionBy()) {
+                        ResolvedWindow window = analysis.getWindow(node);
+                        for (Expression partitionExpr : window == null ? ImmutableList.<Expression>of() : window.getPartitionBy()) {
                             forEachColumnRef(partitionExpr, windowSourcesBuilder::addAll);
                         }
-                        window.getOrderBy().ifPresent(orderBy -> {
+                        (window == null ? Optional.<OrderBy>empty() : window.getOrderBy()).ifPresent(orderBy -> {
                             for (SortItem sortItem : orderBy.getSortItems()) {
                                 forEachColumnRef(sortItem.getSortKey(), windowSourcesBuilder::addAll);
                             }
@@ -5230,6 +5600,16 @@ class StatementAnalyzer
 
         private Session createViewSession(Optional<String> catalog, Optional<String> schema, Identity identity)
         {
+            return createViewSession(catalog, schema, identity, identity.getUser().equals(session.getIdentity().getUser()));
+        }
+
+        private Session createSecurityExpressionSession(Optional<String> catalog, Optional<String> schema, Identity identity)
+        {
+            return createViewSession(catalog, schema, identity, false);
+        }
+
+        private Session createViewSession(Optional<String> catalog, Optional<String> schema, Identity identity, boolean inheritSystemProperties)
+        {
             Session.SessionBuilder viewSessionBuilder = Session.builder(metadata.getSessionPropertyManager())
                     .setQueryId(session.getQueryId())
                     .setRuntimeStats(session.getRuntimeStats())
@@ -5240,10 +5620,14 @@ class StatementAnalyzer
                     .setSchema(schema.orElse(null))
                     .setTimeZoneKey(session.getTimeZoneKey())
                     .setLocale(session.getLocale())
+                    .setSystemProperty(LEGACY_TIMESTAMP_WITH_TIMEZONE, Boolean.toString(isLegacyTimestampWithTimezone(session)))
                     .setRemoteUserAddress(session.getRemoteUserAddress().orElse(null))
                     .setUserAgent(session.getUserAgent().orElse(null))
                     .setClientInfo(session.getClientInfo().orElse(null))
                     .setStartTime(session.getStartTime());
+            if (inheritSystemProperties) {
+                session.getSystemProperties().forEach(viewSessionBuilder::setSystemProperty);
+            }
             session.getConnectorProperties().forEach((connectorId, properties) -> properties.forEach((k, v) -> viewSessionBuilder.setConnectionProperty(connectorId, k, v)));
             return viewSessionBuilder.build();
         }
@@ -5279,9 +5663,38 @@ class StatementAnalyzer
 
         private boolean areViewColumnTypesCompatible(Type storedType, Type analyzedType)
         {
+            if (hasTimestampZoneMismatch(storedType, analyzedType)) {
+                return false;
+            }
+
             return functionAndTypeResolver.canCoerce(analyzedType, storedType) ||
                     functionAndTypeResolver.canCoerce(storedType, analyzedType) ||
                     isCharacterStringCompatibility(storedType, analyzedType);
+        }
+
+        // Coercing between TIMESTAMP and TIMESTAMP WITH TIME ZONE goes through the session zone, which moves the instant.
+        private boolean hasTimestampZoneMismatch(Type storedType, Type analyzedType)
+        {
+            if (isTimestampZonePair(storedType, analyzedType) || isTimestampZonePair(analyzedType, storedType)) {
+                return true;
+            }
+
+            List<Type> storedParameters = storedType.getTypeParameters();
+            List<Type> analyzedParameters = analyzedType.getTypeParameters();
+            if (storedParameters.size() != analyzedParameters.size()) {
+                return false;
+            }
+            for (int i = 0; i < storedParameters.size(); i++) {
+                if (hasTimestampZoneMismatch(storedParameters.get(i), analyzedParameters.get(i))) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private boolean isTimestampZonePair(Type withZone, Type withoutZone)
+        {
+            return withZone instanceof TimestampWithTimeZoneType && withoutZone instanceof TimestampType;
         }
 
         private boolean isCharacterStringCompatibility(Type first, Type second)
@@ -5348,7 +5761,7 @@ class StatementAnalyzer
             ExpressionAnalysis expressionAnalysis;
             try {
                 expressionAnalysis = ExpressionAnalyzer.analyzeExpression(
-                        createViewSession(filter.getCatalog(), filter.getSchema(), new Identity(filter.getIdentity(), Optional.empty())), // TODO: path should be included in row filter
+                        createSecurityExpressionSession(filter.getCatalog(), filter.getSchema(), new Identity(filter.getIdentity(), Optional.empty())), // TODO: path should be included in row filter
                         metadata,
                         accessControl,
                         sqlParser,
@@ -5399,7 +5812,7 @@ class StatementAnalyzer
             analysis.registerTableForColumnMasking(tableName, column, currentIdentity);
             try {
                 expressionAnalysis = ExpressionAnalyzer.analyzeExpression(
-                        createViewSession(mask.getCatalog(), mask.getSchema(), new Identity(mask.getIdentity(), Optional.empty())), // TODO: path should be included in row filter
+                        createSecurityExpressionSession(mask.getCatalog(), mask.getSchema(), new Identity(mask.getIdentity(), Optional.empty())), // TODO: path should be included in row filter
                         metadata,
                         accessControl,
                         sqlParser,

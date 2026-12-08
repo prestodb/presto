@@ -22,6 +22,19 @@ For information on configuration properties, see :doc:`properties`.
 General Properties
 ------------------
 
+``legacy_timestamp_with_timezone``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``boolean``
+* **Default value:** ``true``
+
+When ``true``, ``TIMESTAMP WITH TIME ZONE`` values render in each value's embedded
+time zone. When ``false``, functions, casts, field extraction, and calendar
+operations render the UTC instant in the session time zone, so values that compare
+equal produce equal results. For a ``TIMESTAMP WITH TIME ZONE`` input,
+``AT TIME ZONE`` returns a zoned timestamp when this property is ``true`` and a
+``TIMESTAMP`` containing the requested-zone wall clock when it is ``false``.
+
 ``join_distribution_type``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -207,7 +220,7 @@ asynchronous ``RPCNode`` execution.
 ^^^^^^^^^^^^^^^^^^^^^^
 
 * **Type:** ``string``
-* **Allowed values:** ``PER_ROW``, ``BATCH``, ``AUTOMATIC``
+* **Allowed values:** ``PER_ROW``, ``BATCH``, ``BATCH_DEFERRED``, ``AUTOMATIC``
 * **Default value:** ``PER_ROW``
 
 Controls how RPC function calls are dispatched. ``PER_ROW`` dispatches each row
@@ -218,6 +231,50 @@ at query planning time from the estimated input row count (see
 ``PER_ROW``. The default deployment resolves ``AUTOMATIC`` to ``PER_ROW``; a
 deployment may install a custom ``RpcExecutionPolicy`` to enable stats-driven
 resolution.
+
+``BATCH_DEFERRED`` separates batch RPC execution into submission, polling, and
+collection stages. It requires native Presto-on-Spark with Spark 3, a
+phase-capable native runtime, a registered backend planner, and
+``rpc_function_optimizer_enabled`` set to ``true``. Unsupported deferred
+requests fail during planning. Function options override the session default
+when selecting the execution mode.
+
+Submission output is indeterminate because backend job identifiers can change
+when a task runs again. Native Presto-on-Spark fails the query if a submission
+task or a task consuming its output needs to retry, preventing results from
+different attempts from being combined. Native ``BATCH_DEFERRED`` execution
+requires ``spark_adaptive_query_execution_enabled`` to be ``false``.
+
+``rpc_deferred_poll_task_count``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``integer``
+* **Restrictions:** must be greater than ``0``
+* **Default value:** ``1``
+
+Sets the task count for the polling stage of ``BATCH_DEFERRED`` RPC execution on
+native Presto-on-Spark. Polling checks the completion status of submitted backend
+jobs. Increase this value to distribute polling across more tasks. Values less
+than ``1`` are rejected when the session property is set.
+
+``rpc_deferred_collect_task_count``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``integer``
+* **Restrictions:** must be greater than or equal to ``0``
+* **Default value:** ``0``
+
+Sets the task count for the collection stage of ``BATCH_DEFERRED`` RPC execution
+on native Presto-on-Spark. Collection retrieves the backend job results.
+
+``0`` uses the query's final physical hash partition count, including automatic
+partition allocation. A positive value fixes the collection stage's task count
+independently of the query's partition count. Negative values are rejected when
+the session property is set.
+
+For example, if ``hash_partition_count`` is ``512`` and automatic allocation
+chooses ``146`` partitions, the default ``0`` runs collection with ``146`` tasks.
+An explicit value of ``512`` runs collection with ``512`` tasks.
 
 ``rpc_batch_min_rows``
 ^^^^^^^^^^^^^^^^^^^^^^
@@ -240,6 +297,41 @@ policy ignores this value and always resolves ``AUTOMATIC`` to ``PER_ROW``.
 Batch size for RPC function dispatch in ``BATCH`` streaming mode. ``0`` collects all
 rows and dispatches once at the end; values greater than ``0`` flush every N rows
 during input processing.
+
+In ``BATCH_DEFERRED`` mode, backend providers determine the effective batch size
+and may enforce a finite limit. A provider may use a finite default when this
+property is ``0``; see the backend's deferred-execution documentation.
+
+``rpc_function_parallelism``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``integer``
+* **Restrictions:** must be greater than or equal to ``0``
+* **Default value:** ``0``
+
+Controls RPC task repartitioning. ``0`` delegates to the RPC execution policy,
+which may only increase a known narrower natural distribution. ``1`` adds no
+RPC-specific repartition exchange. Values greater than ``1`` request an N-way
+remote round-robin exchange and disable policy recommendations. Executed
+concurrency remains subject to scheduler and cluster limits.
+
+``rpc_batch_max_auto_task_count``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``integer``
+* **Restrictions:** must be greater than ``0``
+* **Default value:** ``1``
+
+When ``rpc_function_parallelism`` is ``0``, supplies the maximum automatic task-count
+recommendation for ``BATCH`` RPC execution to a deployment-specific RPC execution
+policy. The default policy ignores this value. ``1`` disables policy-driven
+repartitioning. A deployment policy may choose a lower value based on the estimated
+number of dispatch jobs and planner task limits. The planner only increases a known
+lower task count; wider or unknown natural distribution is preserved. Explicit
+positive ``rpc_function_parallelism`` values disable this recommendation. Increasing
+this value may spread RPC admission across more worker processes, whose backend
+limiters are independent. Roll it out gradually while monitoring backend overload,
+rate-limit responses, and timeouts.
 
 Spilling Properties
 -------------------
@@ -428,7 +520,7 @@ to make the query plan easier to read.
 The corresponding configuration property is :ref:`admin/properties:\`\`optimizer.optimize-hash-generation\`\``.
 
 ``rewrite_approx_distinct_if_to_mask``
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 * **Type:** ``boolean``
 * **Default value:** ``false``
@@ -712,6 +804,52 @@ the join key.
 
 The corresponding configuration property is :ref:`admin/properties:\`\`optimizer.rewrite-bucketed-semi-join-to-join\`\``.
 
+``runtime_stats_tracing_enabled``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``boolean``
+* **Default value:** ``false``
+
+When enabled, records a coordinator-side query trace in runtime statistics.
+Trace events include start and end timestamps, duration, parent span, failure status,
+and thread names for query lifecycle, planning, scheduling, and task communication.
+Epoch timestamps are expressed in nanoseconds but use a millisecond-resolution wall-clock
+anchor; relative offsets and durations use a monotonic clock.
+This property is intended for diagnostics and can increase query information size.
+The number of retained events is controlled by
+:ref:`admin/properties-session:\`\`runtime_stats_tracing_max_events\`\``.
+
+Set to ``true`` to enable tracing for a query:
+
+``SET SESSION runtime_stats_tracing_enabled=true;``
+
+``runtime_stats_tracing_max_events``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``integer``
+* **Minimum value:** ``1``
+* **Default value:** ``2000``
+
+The maximum number of trace events retained for a query, including the query
+root event. After the limit is reached, additional trace events are omitted
+while aggregate runtime statistics continue to be recorded.
+
+The corresponding configuration property is
+:ref:`admin/properties:\`\`query.runtime-stats-tracing.max-events\`\``.
+
+``evaluate_filter_on_values``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``boolean``
+* **Default value:** ``false``
+
+When enabled, evaluates a deterministic filter against each row of a constant
+``VALUES`` input and removes the rows for which the filter is false or null.
+When every row is removed, the empty input lets the optimizer simplify the
+joins, aggregations, and unions above it.
+
+The corresponding configuration property is :ref:`admin/properties:\`\`optimizer.evaluate-filter-on-values\`\``.
+
 ``simplify_aggregations_over_constant``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -940,6 +1078,19 @@ translator extract per-column constraints for optimization. Only fires when the 
 (optionally through projections), and runs once before table layout selection. This optimization is
 flag-controlled and adds a small overhead from the extra predicates.
 
+``disjoint_string_or_estimation_enabled``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``boolean``
+* **Default value:** ``true``
+
+Estimates the row count of an ``OR`` as the sum of its branches when the branches cannot
+both be true because they require different literal values of the same string column,
+such as ``(name = 'a' AND kind = 'x') OR (name = 'b' AND kind = 'y')``. When set to ``false``,
+such an ``OR`` is estimated with the row count of a single branch.
+
+The corresponding configuration property is :ref:`admin/properties:\`\`optimizer.disjoint-string-or-estimation-enabled\`\``.
+
 
 JDBC Properties
 ---------------
@@ -1087,6 +1238,43 @@ set :ref:`admin/properties:\`\`experimental.allow-legacy-materialized-views-togg
 in the server configuration.
 
 The corresponding configuration property is :ref:`admin/properties:\`\`experimental.legacy-materialized-views\`\``.
+
+``materialized_view_on_materialized_view_enabled``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``boolean``
+* **Default value:** ``false``
+
+Allows ``CREATE MATERIALIZED VIEW`` to read from an existing materialized
+view. Every materialized view in the dependency chain must use the destination
+catalog, which must advertise ``SUPPORTS_MATERIALIZED_VIEW_ON_MATERIALIZED_VIEW``.
+Enabling this property does not override connector capability checks.
+
+The corresponding configuration property is
+:ref:`admin/properties:\`\`materialized-view-on-materialized-view-enabled\`\``.
+
+See :ref:`materialized-views-over-materialized-views` for supported query
+shapes, validation rules, and connector limitations.
+
+``materialized_view_aggregation_merge_strategy_validation_enabled``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``boolean``
+* **Default value:** ``true``
+
+Validates during ``CREATE MATERIALIZED VIEW`` that an aggregate over an
+aggregate column of a source materialized view uses its registered merge
+strategy. Set to ``false`` only when the creator has independently verified
+that the aggregate is decomposable and that the outer aggregate correctly
+merges its partial results. Presto emits a warning when the validation is
+disabled.
+
+This property does not disable other materialized-view-over-materialized-view
+validation, and it has no effect when refreshing an existing materialized
+view.
+
+The corresponding configuration property is
+:ref:`admin/properties:\`\`materialized-view-aggregation-merge-strategy-validation-enabled\`\``.
 
 ``materialized_view_query_rewrite_cost_based_selection_enabled``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -1261,6 +1449,19 @@ enough splits into one partition for its serialized task update request to excee
 2 GB limit of the underlying JSON serializer.
 
 The corresponding configuration property is :ref:`admin/properties:\`\`spark.max-splits-count-per-partition\`\``.
+
+``native_execution_compress_task_update_enabled``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``boolean``
+* **Default value:** ``false``
+
+Compress the task update request that an executor sends to its native (Velox) worker
+with zstd. This reduces executor memory for tasks with many splits, because the
+uncompressed request is never held in memory. The native worker must support
+compressed task update requests.
+
+The corresponding configuration property is :ref:`admin/properties:\`\`native-execution-compress-task-update-enabled\`\``.
 
 Geometry Properties
 -------------------

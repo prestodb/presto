@@ -68,6 +68,7 @@ import java.util.stream.Stream;
 
 import static com.facebook.presto.iceberg.CatalogType.HADOOP;
 import static com.facebook.presto.iceberg.IcebergErrorCode.ICEBERG_COMMIT_ERROR;
+import static com.facebook.presto.iceberg.IcebergGeospatialUtils.validateGeospatialWrite;
 import static com.facebook.presto.iceberg.IcebergSessionProperties.getCompressionCodec;
 import static com.facebook.presto.iceberg.IcebergTableProperties.getPartitioning;
 import static com.facebook.presto.iceberg.IcebergTableProperties.getSortOrder;
@@ -80,6 +81,7 @@ import static com.facebook.presto.iceberg.IcebergUtil.getNativeIcebergTable;
 import static com.facebook.presto.iceberg.IcebergUtil.getNativeIcebergView;
 import static com.facebook.presto.iceberg.IcebergUtil.getViewComment;
 import static com.facebook.presto.iceberg.IcebergUtil.isPrestoView;
+import static com.facebook.presto.iceberg.IcebergUtil.parseFormatVersion;
 import static com.facebook.presto.iceberg.IcebergUtil.populateTableProperties;
 import static com.facebook.presto.iceberg.IcebergUtil.validateViewDefinitionForBranches;
 import static com.facebook.presto.iceberg.PartitionFields.parsePartitionFields;
@@ -211,7 +213,17 @@ public class IcebergNativeMetadata
 
     private List<String> listNestedNamespaces(SupportsNamespaces supportsNamespaces, Namespace parentNamespace)
     {
-        return supportsNamespaces.listNamespaces(parentNamespace)
+        List<Namespace> childNamespaces;
+        try {
+            childNamespaces = supportsNamespaces.listNamespaces(parentNamespace);
+        }
+        catch (NoSuchNamespaceException e) {
+            // The namespace was dropped concurrently (e.g. another session cleaning up
+            // schemas mid-listing); treat a vanished namespace as empty, mirroring
+            // listTables below.
+            return ImmutableList.of();
+        }
+        return childNamespaces
                 .stream()
                 .flatMap(childNamespace -> Stream.concat(
                         Stream.of(toPrestoSchemaName(childNamespace)),
@@ -436,7 +448,7 @@ public class IcebergNativeMetadata
     }
 
     @Override
-    public ConnectorOutputTableHandle beginCreateTable(ConnectorSession session, ConnectorTableMetadata tableMetadata, Optional<ConnectorNewTableLayout> layout)
+    protected ConnectorOutputTableHandle beginCreateTableForDdl(ConnectorSession session, ConnectorTableMetadata tableMetadata, Optional<ConnectorNewTableLayout> layout)
     {
         SchemaTableName schemaTableName = tableMetadata.getTable();
         String schemaName = schemaTableName.getSchemaName();
@@ -446,6 +458,9 @@ public class IcebergNativeMetadata
 
         PartitionSpec partitionSpec = parsePartitionFields(schema, getPartitioning(tableMetadata.getProperties()));
         FileFormat fileFormat = tableProperties.getFileFormat(session, tableMetadata.getProperties());
+        int formatVersion = parseFormatVersion(tableProperties.getFormatVersion(session, tableMetadata.getProperties()));
+        validateGeospatialWrite(schema, formatVersion, fileFormat);
+        validateUnknownColumnsForCreateTable(schema, formatVersion);
 
         try {
             TableIdentifier tableIdentifier = toIcebergTableIdentifier(schemaTableName, catalogFactory.isNestedNamespaceEnabled());
@@ -456,14 +471,14 @@ public class IcebergNativeMetadata
                         schema,
                         partitionSpec,
                         targetPath,
-                        populateTableProperties(this, tableMetadata, tableProperties, fileFormat, session)));
+                        populateTableProperties(this, tableMetadata, tableProperties, fileFormat, session, schema)));
             }
             else {
                 openCreateTableTransaction(schemaTableName, catalogFactory.getCatalog(session).newCreateTableTransaction(
                         tableIdentifier,
                         schema,
                         partitionSpec,
-                        populateTableProperties(this, tableMetadata, tableProperties, fileFormat, session)));
+                        populateTableProperties(this, tableMetadata, tableProperties, fileFormat, session, schema)));
             }
         }
         catch (AlreadyExistsException e) {
@@ -490,16 +505,18 @@ public class IcebergNativeMetadata
             throw new PrestoException(ICEBERG_COMMIT_ERROR, "Failed to set the sorted_by property", e);
         }
 
+        IcebergWriteLocation writeLocation = getWriteLocation(session, icebergTable);
         return new IcebergOutputTableHandle(
                 schemaName,
                 new IcebergTableName(tableName, DATA, Optional.empty(), Optional.empty(), Optional.empty()),
                 toPrestoSchema(icebergTable.schema(), typeManager),
                 toPrestoPartitionSpec(icebergTable.spec(), typeManager),
                 getColumnsForWrite(icebergTable.schema(), icebergTable.spec(), typeManager),
-                icebergTable.location(),
+                writeLocation.getLocation(),
+                writeLocation.isIncludePartitionPaths(),
                 fileFormat,
                 getCompressionCodec(session),
-                icebergTable.properties(),
+                writeLocation.getStorageProperties(),
                 sortFields);
     }
 

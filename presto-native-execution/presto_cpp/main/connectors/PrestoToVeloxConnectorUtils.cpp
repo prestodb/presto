@@ -438,12 +438,16 @@ std::unique_ptr<common::Filter> combineIntegerRanges(
   if (bigintFilters.size() == 2 &&
       bigintFilters[0]->lower() == std::numeric_limits<int64_t>::min() &&
       bigintFilters[1]->upper() == std::numeric_limits<int64_t>::max()) {
-    VELOX_CHECK_LE(
-        bigintFilters[0]->upper() + 1, bigintFilters[1]->lower() - 1);
+    const auto leftUpper = bigintFilters[0]->upper();
+    const auto rightLower = bigintFilters[1]->lower();
+    if (leftUpper >= rightLower || leftUpper + 1 == rightLower) {
+      if (nullAllowed) {
+        return std::make_unique<common::AlwaysTrue>();
+      }
+      return std::make_unique<common::IsNotNull>();
+    }
     return std::make_unique<common::NegatedBigintRange>(
-        bigintFilters[0]->upper() + 1,
-        bigintFilters[1]->lower() - 1,
-        nullAllowed);
+        leftUpper + 1, rightLower - 1, nullAllowed);
   }
 
   bool allNegatedValues = true;
@@ -634,6 +638,8 @@ template TypePtr fieldNamesToLowerCase<TypeKind::VARCHAR>(const TypePtr&);
 template TypePtr fieldNamesToLowerCase<TypeKind::VARBINARY>(const TypePtr&);
 template TypePtr fieldNamesToLowerCase<TypeKind::TIMESTAMP>(const TypePtr&);
 template TypePtr fieldNamesToLowerCase<TypeKind::HUGEINT>(const TypePtr&);
+// Iceberg V3 unknown columns have no field names; return the type as-is.
+template TypePtr fieldNamesToLowerCase<TypeKind::UNKNOWN>(const TypePtr&);
 
 std::unique_ptr<common::Filter> toFilter(
     const protocol::Domain& domain,
@@ -780,8 +786,20 @@ std::unique_ptr<common::Filter> toFilter(
       auto allOrNoneValueSet =
           std::dynamic_pointer_cast<protocol::AllOrNoneValueSet>(
               domain.values)) {
-    VELOX_UNSUPPORTED(
-        "AllOrNoneValueSet to Velox filter conversion is not supported yet.");
+    // Presto uses AllOrNoneValueSet for types that are neither orderable nor
+    // comparable, e.g. Geometry and SphericalGeography. Such a domain holds
+    // either every non-null value or none, so 'IS NULL' and 'IS NOT NULL' are
+    // the only predicates it can express, and neither reads the value bytes.
+    if (allOrNoneValueSet->all) {
+      if (nullAllowed) {
+        return std::make_unique<common::AlwaysTrue>();
+      }
+      return std::make_unique<common::IsNotNull>();
+    }
+    if (nullAllowed) {
+      return std::make_unique<common::IsNull>();
+    }
+    return std::make_unique<common::AlwaysFalse>();
   }
   VELOX_UNSUPPORTED("Unsupported filter found.");
 }
@@ -842,7 +860,8 @@ std::unique_ptr<velox::connector::ConnectorTableHandle> toHiveTableHandle(
         columnHandles,
     const protocol::Map<protocol::String, protocol::String>& tableParameters,
     const VeloxExprConverter& exprConverter,
-    const TypeParser& typeParser) {
+    const TypeParser& typeParser,
+    const std::string& dbName) {
   common::SubfieldFilters subfieldFilters;
   auto domains = domainPredicate.domains;
   for (const auto& domain : *domains) {
@@ -872,7 +891,7 @@ std::unique_ptr<velox::connector::ConnectorTableHandle> toHiveTableHandle(
       folly::toLowerAscii(name);
       names.emplace_back(std::move(name));
       auto parsedType = hiveTypeParser.parse(column.type);
-      types.push_back(VELOX_DYNAMIC_TYPE_DISPATCH(
+      types.push_back(VELOX_DYNAMIC_TYPE_DISPATCH_WITH_UNKNOWN(
           fieldNamesToLowerCase, parsedType->kind(), parsedType));
     }
     finalDataColumns = ROW(std::move(names), std::move(types));
@@ -892,7 +911,9 @@ std::unique_ptr<velox::connector::ConnectorTableHandle> toHiveTableHandle(
       finalDataColumns,
       indexColumns,
       finalTableParameters,
-      columnHandles);
+      columnHandles,
+      /*sampleRate=*/1.0,
+      dbName);
 }
 
 void extractNimbleSerdeParameters(

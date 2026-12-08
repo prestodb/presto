@@ -12,13 +12,20 @@
  * limitations under the License.
  */
 #include "presto_cpp/main/functions/FunctionMetadata.h"
+
+#include <string_view>
+
 #include "presto_cpp/main/common/Utils.h"
 #include "presto_cpp/presto_protocol/core/presto_protocol_core.h"
 #include "velox/exec/Aggregate.h"
 #include "velox/exec/WindowFunction.h"
+#include "velox/expression/FunctionCallToSpecialForm.h"
 #include "velox/expression/SimpleFunctionRegistry.h"
+#include "velox/expression/SpecialFormRegistry.h"
 #include "velox/expression/rpc/AsyncRPCFunctionRegistry.h"
 #include "velox/functions/FunctionRegistry.h"
+#include "velox/functions/prestosql/types/TimeWithTimezoneType.h"
+#include "velox/functions/prestosql/types/TimestampWithTimeZoneType.h"
 
 using namespace facebook::velox;
 using namespace facebook::velox::exec;
@@ -73,13 +80,40 @@ const exec::VectorFunctionMetadata getScalarMetadata(const std::string& name) {
   VELOX_UNREACHABLE("Metadata for function {} not found", name);
 }
 
+// A function name can have both simple and vector implementations whose null
+// behavior differs, e.g. array_top_n. Returns the metadata of the
+// implementation that registered 'signature'.
+const exec::VectorFunctionMetadata getScalarMetadata(
+    const std::string& name,
+    const FunctionSignature& signature) {
+  for (const auto& [metadata, simpleSignature] :
+       exec::simpleFunctions().getFunctionSignaturesAndMetadata(name)) {
+    if (simpleSignature == &signature) {
+      return metadata;
+    }
+  }
+
+  auto vectorFunctionMetadata = exec::getVectorFunctionMetadata(name);
+  if (vectorFunctionMetadata.has_value()) {
+    return vectorFunctionMetadata.value();
+  }
+  VELOX_UNREACHABLE(
+      "Metadata for function {} not found: {}", name, signature.toString());
+}
+
+// 'scalarMetadata', when set, is used instead of looking the function up in
+// the scalar registry.  An RPC function is not registered there -- its
+// determinism and null behaviour come from AsyncRPCFunctionRegistry.
 const protocol::RoutineCharacteristics getRoutineCharacteristics(
     const std::string& name,
-    const protocol::FunctionKind& kind) {
+    const protocol::FunctionKind& kind,
+    const std::optional<exec::VectorFunctionMetadata>& scalarMetadata =
+        std::nullopt) {
   protocol::Determinism determinism;
   protocol::NullCallClause nullCallClause;
   if (kind == protocol::FunctionKind::SCALAR) {
-    auto metadata = getScalarMetadata(name);
+    auto metadata =
+        scalarMetadata.has_value() ? *scalarMetadata : getScalarMetadata(name);
     determinism = metadata.deterministic
         ? protocol::Determinism::DETERMINISTIC
         : protocol::Determinism::NOT_DETERMINISTIC;
@@ -144,7 +178,9 @@ std::optional<protocol::JsonBasedUdfFunctionMetadata> buildFunctionMetadata(
     const protocol::FunctionKind& kind,
     const FunctionSignature& signature,
     bool isRpcFunction = false,
-    const AggregateFunctionSignaturePtr& aggregateSignature = nullptr) {
+    const AggregateFunctionSignaturePtr& aggregateSignature = nullptr,
+    const std::optional<exec::VectorFunctionMetadata>& scalarMetadata =
+        std::nullopt) {
   protocol::JsonBasedUdfFunctionMetadata metadata;
   metadata.docString = name;
   metadata.functionKind = kind;
@@ -166,7 +202,8 @@ std::optional<protocol::JsonBasedUdfFunctionMetadata> buildFunctionMetadata(
   metadata.paramTypes = paramTypes;
   metadata.schema = schema;
   metadata.variableArity = signature.variableArity();
-  metadata.routineCharacteristics = getRoutineCharacteristics(name, kind);
+  metadata.routineCharacteristics =
+      getRoutineCharacteristics(name, kind, scalarMetadata);
   metadata.typeVariableConstraints =
       std::make_shared<std::vector<protocol::TypeVariableConstraint>>(
           getTypeVariableConstraints(signature));
@@ -190,7 +227,9 @@ json buildScalarMetadata(
     const std::string& name,
     const std::string& schema,
     const std::vector<const FunctionSignature*>& signatures,
-    bool isRpcFunction = false) {
+    bool isRpcFunction = false,
+    const std::optional<exec::VectorFunctionMetadata>& scalarMetadata =
+        std::nullopt) {
   json j = json::array();
   json tj;
   for (const auto& signature : signatures) {
@@ -199,7 +238,10 @@ json buildScalarMetadata(
             schema,
             protocol::FunctionKind::SCALAR,
             *signature,
-            isRpcFunction)) {
+            isRpcFunction,
+            /*aggregateSignature=*/nullptr,
+            scalarMetadata.has_value() ? scalarMetadata
+                                       : getScalarMetadata(name, *signature))) {
       protocol::to_json(tj, functionMetadata.value());
       j.push_back(tj);
     }
@@ -267,10 +309,91 @@ json buildWindowMetadata(
   return j;
 }
 
+// Adds the async RPC functions, which live in a registry of their own and are
+// absent from the Velox function registries walked below.
+void addRpcFunctionsMetadata(
+    json& j,
+    const std::string& namespacePrefix,
+    const std::optional<std::string>& catalog) {
+  // An RPC function is registered under its plain name; the Presto namespace
+  // is applied here, where the sidecar reports what the coordinator can call.
+  for (const auto& entry :
+       velox::exec::rpc::AsyncRPCFunctionRegistry::functions()) {
+    const auto name = namespacePrefix + entry.name;
+    const auto parts = util::getFunctionNameParts(name);
+    if (catalog.has_value() && parts[0] != catalog.value()) {
+      continue;
+    }
+    std::vector<const FunctionSignature*> signatures;
+    signatures.reserve(entry.signatures.size());
+    for (const auto& signature : entry.signatures) {
+      signatures.push_back(signature.get());
+    }
+    // The function is absent from the scalar registry, so its determinism and
+    // null behaviour are supplied rather than looked up there.
+    j[parts[2]] = buildScalarMetadata(
+        name,
+        parts[1],
+        signatures,
+        /*isRpcFunction=*/true,
+        entry.metadata);
+  }
+}
+
+// Adds 'at_timezone' registered as a special form, which the scalar registry
+// walk misses. The form decides each result type from its mode.
+void addAtTimezoneSpecialFormMetadata(
+    json& j,
+    const std::optional<std::string>& catalog) {
+  constexpr std::string_view kSuffix = ".at_timezone";
+  // Value types AT TIME ZONE accepts, each with a VARCHAR zone.
+  const std::vector<std::vector<TypePtr>> argTypesList = {
+      {TIMESTAMP_WITH_TIME_ZONE(), VARCHAR()},
+      {TIMESTAMP(), VARCHAR()},
+      {TIME_WITH_TIME_ZONE(), VARCHAR()}};
+  for (const auto& name : specialFormRegistry().getSpecialFormNames()) {
+    if (!name.ends_with(kSuffix)) {
+      continue;
+    }
+    const auto parts = util::getFunctionNameParts(name);
+    if (catalog.has_value() && parts[0] != catalog.value()) {
+      continue;
+    }
+    std::vector<FunctionSignaturePtr> signatures;
+    signatures.reserve(argTypesList.size());
+    for (const auto& argTypes : argTypesList) {
+      FunctionSignatureBuilder builder;
+      builder.returnType(
+          boost::algorithm::to_lower_copy(
+              resolveTypeForSpecialForm(name, argTypes)->toString()));
+      for (const auto& argType : argTypes) {
+        builder.argumentType(
+            boost::algorithm::to_lower_copy(argType->toString()));
+      }
+      signatures.push_back(builder.build());
+    }
+    std::vector<const FunctionSignature*> rawSignatures;
+    rawSignatures.reserve(signatures.size());
+    for (const auto& signature : signatures) {
+      rawSignatures.push_back(signature.get());
+    }
+    j[parts[2]] = buildScalarMetadata(
+        name,
+        parts[1],
+        rawSignatures,
+        /*isRpcFunction=*/false,
+        VectorFunctionMetadata{});
+  }
+}
+
 } // namespace
 
-json getFunctionsMetadata(const std::optional<std::string>& catalog) {
+json getFunctionsMetadata(
+    const std::string& namespacePrefix,
+    const std::optional<std::string>& catalog) {
   json j;
+
+  addRpcFunctionsMetadata(j, namespacePrefix, catalog);
 
   // Lambda to check if a function should be skipped based on catalog filter
   auto skipCatalog = [&catalog](const std::string& functionCatalog) {
@@ -299,10 +422,10 @@ json getFunctionsMetadata(const std::optional<std::string>& catalog) {
     }
     const auto schema = parts[1];
     const auto function = parts[2];
-    const bool isRpc =
-        velox::exec::rpc::AsyncRPCFunctionRegistry::isRegistered(function);
-    j[function] = buildScalarMetadata(name, schema, entry.second, isRpc);
+    j[function] = buildScalarMetadata(name, schema, entry.second);
   }
+
+  addAtTimezoneSpecialFormMetadata(j, catalog);
 
   // Get metadata for all registered aggregate functions in velox.
   for (const auto& entry : aggregateFunctions) {

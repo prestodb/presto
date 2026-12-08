@@ -355,6 +355,10 @@ class SystemConfig : public ConfigBase {
   /// Indicates if the process is configured as a sidecar.
   static constexpr std::string_view kNativeSidecar{"native-sidecar"};
 
+  /// Selects whether TIMESTAMP WITH TIME ZONE retains its zone label.
+  static constexpr std::string_view kLegacyTimestampWithTimezone{
+      "legacy-timestamp-with-timezone"};
+
   /// If true, enable memory pushback when the server is under low memory
   /// condition. This only applies if 'system-mem-limit-gb' is set.
   static constexpr std::string_view kSystemMemPushbackEnabled{
@@ -784,6 +788,14 @@ class SystemConfig : public ConfigBase {
   /// cleanup.
   static constexpr std::string_view kOldTaskCleanUpMs{"old-task-cleanup-ms"};
 
+  /// If true, wait for task Drivers to stop after aborting a dropped task.
+  static constexpr std::string_view kTaskSyncTerminateEnabled{
+      "task.sync-terminate-enabled"};
+
+  /// Maximum time to wait for task Drivers to stop after abort.
+  static constexpr std::string_view kTaskSyncTerminateTimeoutMs{
+      "task.sync-terminate-timeout-ms"};
+
   /// Enable periodic old task clean up. Typically enabled for presto (default)
   /// and disabled for presto-on-spark.
   static constexpr std::string_view kEnableOldTaskCleanUp{
@@ -1017,6 +1029,11 @@ class SystemConfig : public ConfigBase {
   static SystemConfig* instance();
 
   int httpServerHttpPort() const;
+
+  /// Returns the UCX listener port derived from the port the worker advertises
+  /// in its task URLs: the HTTPS port when HTTPS is enabled, else the HTTP
+  /// port. Throws if that port is 0, since it is then unknown at startup.
+  int cudfExchangeServerPort() const;
 
   bool httpServerReusePort() const;
 
@@ -1338,6 +1355,10 @@ class SystemConfig : public ConfigBase {
 
   int32_t oldTaskCleanUpMs() const;
 
+  bool taskSyncTerminateEnabled() const;
+
+  uint64_t taskSyncTerminateTimeoutMs() const;
+
   bool enableOldTaskCleanUp() const;
 
   bool internalCommunicationJwtEnabled() const;
@@ -1361,6 +1382,8 @@ class SystemConfig : public ConfigBase {
   bool enableRuntimeMetricsCollection() const;
 
   bool prestoNativeSidecar() const;
+
+  bool legacyTimestampWithTimezone() const;
 
   std::string prestoDefaultNamespacePrefix() const;
 

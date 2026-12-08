@@ -69,6 +69,7 @@ import com.facebook.presto.spi.statistics.TableStatistics;
 import com.facebook.presto.sql.analyzer.FeaturesConfig.AggregationPartitioningMergingStrategy;
 import com.facebook.presto.sql.analyzer.FeaturesConfig.PartialMergePushdownStrategy;
 import com.facebook.presto.sql.planner.PartitioningProviderManager;
+import com.facebook.presto.sql.planner.SystemPartitioningHandle;
 import com.facebook.presto.sql.planner.TypeProvider;
 import com.facebook.presto.sql.planner.optimizations.PreferredProperties.PartitioningProperties;
 import com.facebook.presto.sql.planner.plan.ApplyNode;
@@ -154,6 +155,9 @@ import static com.facebook.presto.sql.planner.SystemPartitioningHandle.FIXED_ARB
 import static com.facebook.presto.sql.planner.SystemPartitioningHandle.FIXED_HASH_DISTRIBUTION;
 import static com.facebook.presto.sql.planner.SystemPartitioningHandle.SCALED_WRITER_DISTRIBUTION;
 import static com.facebook.presto.sql.planner.SystemPartitioningHandle.SINGLE_DISTRIBUTION;
+import static com.facebook.presto.sql.planner.SystemPartitioningHandle.SystemPartitionFunction.HASH;
+import static com.facebook.presto.sql.planner.SystemPartitioningHandle.SystemPartitioning.FIXED;
+import static com.facebook.presto.sql.planner.SystemPartitioningHandle.createSystemPartitioning;
 import static com.facebook.presto.sql.planner.SystemPartitioningHandle.isCompatibleSystemPartitioning;
 import static com.facebook.presto.sql.planner.iterative.rule.PickTableLayout.pushPredicateIntoTableScan;
 import static com.facebook.presto.sql.planner.optimizations.ActualProperties.Global.partitionedOn;
@@ -186,25 +190,42 @@ public class AddExchanges
     private final Metadata metadata;
     private final PartitioningProviderManager partitioningProviderManager;
     private final boolean nativeExecution;
+    private final boolean prestoSparkExecutionEnvironment;
 
-    public AddExchanges(Metadata metadata, PartitioningProviderManager partitioningProviderManager, boolean nativeExecution)
+    public AddExchanges(
+            Metadata metadata,
+            PartitioningProviderManager partitioningProviderManager,
+            boolean nativeExecution,
+            boolean prestoSparkExecutionEnvironment)
     {
         this.metadata = requireNonNull(metadata, "metadata is null");
         this.partitioningProviderManager = requireNonNull(partitioningProviderManager, "partitioningProviderManager is null");
         this.nativeExecution = nativeExecution;
+        this.prestoSparkExecutionEnvironment = prestoSparkExecutionEnvironment;
     }
 
     @Override
-    public boolean isEnabled(Session session)
+    public boolean isEnabled(Session session, boolean forceEnableOptimizer)
     {
         return !isSingleNodeExecutionEnabled(session);
     }
 
     @Override
-    public PlanOptimizerResult optimize(PlanNode plan, Session session, TypeProvider types, VariableAllocator variableAllocator, PlanNodeIdAllocator idAllocator, WarningCollector warningCollector)
+    public PlanOptimizerResult optimize(PlanNode plan, Session session, TypeProvider types, VariableAllocator variableAllocator,
+                                        PlanNodeIdAllocator idAllocator, WarningCollector warningCollector, boolean forceEnableOptimizer)
     {
-        if (isEnabled(session)) {
-            PlanWithProperties result = new Rewriter(idAllocator, variableAllocator, session, partitioningProviderManager, nativeExecution).accept(plan, PreferredProperties.any());
+        if (isEnabled(session, forceEnableOptimizer)) {
+            boolean hasDeferredRpcCollect = prestoSparkExecutionEnvironment && PlanNodeSearcher.searchFrom(plan)
+                    .where(node -> node instanceof RPCNode && ((RPCNode) node).getExecutionPhase() == RPCNode.ExecutionPhase.COLLECT)
+                    .findFirst().isPresent();
+            PlanWithProperties result = new Rewriter(
+                    idAllocator,
+                    variableAllocator,
+                    session,
+                    partitioningProviderManager,
+                    nativeExecution,
+                    prestoSparkExecutionEnvironment,
+                    hasDeferredRpcCollect).accept(plan, PreferredProperties.any());
             boolean optimizerTriggered = PlanNodeSearcher.searchFrom(result.getNode()).where(node -> node instanceof ExchangeNode && ((ExchangeNode) node).getScope().isRemote()).findFirst().isPresent();
             return PlanOptimizerResult.optimizerResult(result.getNode(), optimizerTriggered);
         }
@@ -223,12 +244,14 @@ public class AddExchanges
         private final boolean redistributeWrites;
         private final boolean scaleWriters;
         private final boolean preferDistributedUnion;
+        private final boolean reconcileUnionPartitionCounts;
         private final PartialMergePushdownStrategy partialMergePushdownStrategy;
         private final String partitioningProviderCatalog;
         private final int hashPartitionCount;
         private final ExchangeMaterializationStrategy exchangeMaterializationStrategy;
         private final PartitioningProviderManager partitioningProviderManager;
         private final boolean nativeExecution;
+        private final boolean prestoSparkExecutionEnvironment;
         private boolean isDeleteOrUpdateQuery;
 
         public Rewriter(
@@ -236,7 +259,9 @@ public class AddExchanges
                 VariableAllocator variableAllocator,
                 Session session,
                 PartitioningProviderManager partitioningProviderManager,
-                boolean nativeExecution)
+                boolean nativeExecution,
+                boolean prestoSparkExecutionEnvironment,
+                boolean hasDeferredRpcCollect)
         {
             this.idAllocator = idAllocator;
             this.variableAllocator = variableAllocator;
@@ -246,6 +271,8 @@ public class AddExchanges
             this.redistributeWrites = isRedistributeWrites(session);
             this.scaleWriters = isScaleWriters(session);
             this.preferDistributedUnion = isPreferDistributedUnion(session);
+            this.reconcileUnionPartitionCounts = prestoSparkExecutionEnvironment &&
+                    (getRpcFunctionParallelism(session) > 0 || hasDeferredRpcCollect);
             this.partialMergePushdownStrategy = getPartialMergePushdownStrategy(session);
             this.preferStreamingOperators = preferStreamingOperators(session);
             this.partitioningProviderCatalog = getPartitioningProviderCatalog(session);
@@ -253,6 +280,7 @@ public class AddExchanges
             this.exchangeMaterializationStrategy = getExchangeMaterializationStrategy(session);
             this.partitioningProviderManager = requireNonNull(partitioningProviderManager, "partitioningProviderManager is null");
             this.nativeExecution = nativeExecution;
+            this.prestoSparkExecutionEnvironment = prestoSparkExecutionEnvironment;
         }
 
         @Override
@@ -870,13 +898,56 @@ public class AddExchanges
         @Override
         public PlanWithProperties visitRPC(RPCNode node, PreferredProperties preferredProperties)
         {
-            PlanWithProperties source = accept(node.getSource(), preferredProperties);
+            if (node.getExecutionPhase() == RPCNode.ExecutionPhase.POLL ||
+                    node.getExecutionPhase() == RPCNode.ExecutionPhase.COLLECT) {
+                checkArgument(prestoSparkExecutionEnvironment, "Deferred RPC requires Presto-on-Spark shuffle execution");
+                int taskCount = node.getRecommendedTaskCount();
+                checkArgument(taskCount > 0 || (node.getExecutionPhase() == RPCNode.ExecutionPhase.COLLECT && taskCount == 0),
+                        "Deferred RPC task count must be positive or unset for collection");
+                PlanWithProperties source = accept(node.getSource(), PreferredProperties.any());
+                checkArgument(!node.getInputGroupingExpressions().isEmpty(), "Deferred RPC input grouping is missing");
+                Assignments.Builder projection = Assignments.builder();
+                for (VariableReferenceExpression variable : source.getNode().getOutputVariables()) {
+                    projection.put(variable, variable);
+                }
+                ImmutableList.Builder<VariableReferenceExpression> groupingVariables = ImmutableList.builder();
+                for (RowExpression expression : node.getInputGroupingExpressions()) {
+                    checkArgument(expression.getType().isComparable(), "Deferred RPC grouping type is not hashable");
+                    VariableReferenceExpression groupingVariable = variableAllocator.newVariable("__rpc_group_key", expression.getType());
+                    projection.put(groupingVariable, expression);
+                    groupingVariables.add(groupingVariable);
+                }
+                PlanNode groupedSource = new ProjectNode(node.getSourceLocation(), idAllocator.getNextId(),
+                        source.getNode(), projection.build(), ProjectNode.Locality.LOCAL);
+                // Physical partition allocation runs after optimization. An inherited
+                // count must remain unset so auto-tuning and retries can change it.
+                PartitioningHandle handle = taskCount == 0 ? FIXED_HASH_DISTRIBUTION : createSystemPartitioning(FIXED, HASH, taskCount);
+                PartitioningScheme partitioning = new PartitioningScheme(
+                        Partitioning.create(handle, groupingVariables.build()),
+                        groupedSource.getOutputVariables());
+                return rebaseAndDeriveProperties(node, withDerivedProperties(
+                        partitionedExchange(idAllocator.getNextId(), REMOTE_STREAMING, groupedSource, partitioning),
+                        source.getProperties()));
+            }
 
-            int taskCount = getRpcFunctionParallelism(session);
+            int configuredTaskCount = getRpcFunctionParallelism(session);
+            PreferredProperties sourcePreferred = configuredTaskCount > 1 ? PreferredProperties.any() :
+                    preferredProperties.translate(variable -> variable.equals(node.getOutputVariable()) ? Optional.empty() : Optional.of(variable));
+            PlanWithProperties source = accept(node.getSource(), sourcePreferred);
+
+            int taskCount = configuredTaskCount;
+            int recommendedTaskCount = node.getRecommendedTaskCount();
+            if (!prestoSparkExecutionEnvironment &&
+                    configuredTaskCount == 0 &&
+                    node.getStreamingMode() == RPCNode.StreamingMode.BATCH &&
+                    shouldIncreaseTaskCount(source.getProperties(), recommendedTaskCount)) {
+                taskCount = recommendedTaskCount;
+            }
+
             if (taskCount > 1) {
-                PlanNode newNode = roundRobinExchange(idAllocator.getNextId(), REMOTE_STREAMING, source.getNode(), taskCount);
-                newNode = ChildReplacer.replaceChildren(node, ImmutableList.of(newNode));
-                return new PlanWithProperties(newNode, derivePropertiesRecursively(newNode));
+                source = withDerivedProperties(
+                        roundRobinExchange(idAllocator.getNextId(), REMOTE_STREAMING, source.getNode(), taskCount),
+                        source.getProperties());
             }
 
             return rebaseAndDeriveProperties(node, source);
@@ -1581,6 +1652,9 @@ public class AddExchanges
                         // No source distributed child, we can use insert LOCAL exchange
                         // TODO: if all children have the same partitioning, pass this partitioning to the parent
                         // instead of "arbitraryPartition".
+                        if (reconcileUnionPartitionCounts) {
+                            distributedChildren = reconcileUnionPartitionCounts(distributedChildren);
+                        }
                         return new PlanWithProperties(node.replaceChildren(distributedChildren));
                     }
                     else if (preferDistributedUnion) {
@@ -1763,6 +1837,52 @@ public class AddExchanges
             }
         }
 
+        private List<PlanNode> reconcileUnionPartitionCounts(List<PlanNode> sources)
+        {
+            // Spark requires every non-broadcast input to have the same number of partitions.
+            // Inherited counts follow physical allocation, while explicit counts stay fixed.
+            // Their bindings must agree even when the initial numeric values match.
+            long distinctPartitionCountBindings = extractRemoteExchangePartitioningHandles(sources).stream()
+                    .map(this::getFixedSystemPartitioningHandle)
+                    .filter(Optional::isPresent)
+                    .map(Optional::get)
+                    .map(SystemPartitioningHandle::getPartitionCount)
+                    .distinct()
+                    .count();
+            if (distinctPartitionCountBindings <= 1) {
+                return sources;
+            }
+
+            return sources.stream()
+                    .map(source -> hasExplicitSystemPartitionCount(source)
+                            ? roundRobinExchange(idAllocator.getNextId(), REMOTE_STREAMING, source)
+                            : source)
+                    .collect(toImmutableList());
+        }
+
+        private boolean hasExplicitSystemPartitionCount(PlanNode source)
+        {
+            return extractRemoteExchangePartitioningHandles(ImmutableList.of(source)).stream()
+                    .map(this::getFixedSystemPartitioningHandle)
+                    .filter(Optional::isPresent)
+                    .map(Optional::get)
+                    .anyMatch(handle -> handle.getPartitionCount().isPresent());
+        }
+
+        private Optional<SystemPartitioningHandle> getFixedSystemPartitioningHandle(PartitioningHandle handle)
+        {
+            if (!(handle.getConnectorHandle() instanceof SystemPartitioningHandle)) {
+                return Optional.empty();
+            }
+            SystemPartitioningHandle systemHandle = (SystemPartitioningHandle) handle.getConnectorHandle();
+            if (systemHandle.getPartitioning() != SystemPartitioningHandle.SystemPartitioning.FIXED ||
+                    (systemHandle.getFunction() != SystemPartitioningHandle.SystemPartitionFunction.HASH &&
+                            systemHandle.getFunction() != SystemPartitioningHandle.SystemPartitionFunction.ROUND_ROBIN)) {
+                return Optional.empty();
+            }
+            return Optional.of(systemHandle);
+        }
+
         // TODO: refactor this method into ExchangeNode#partitionedExchange once
         //   materialized exchange is supported for all nodes.
         private Scope selectExchangeScopeForPartitionedRemoteExchange(PlanNode exchangeSource, boolean nullsAndAnyReplicated)
@@ -1856,6 +1976,30 @@ public class AddExchanges
             }
         }
         return outputToInput;
+    }
+
+    private static boolean shouldIncreaseTaskCount(ActualProperties properties, int recommendedTaskCount)
+    {
+        if (recommendedTaskCount <= 1) {
+            return false;
+        }
+        return knownTaskCount(properties)
+                .map(currentTaskCount -> currentTaskCount < recommendedTaskCount)
+                .orElse(false);
+    }
+
+    private static Optional<Integer> knownTaskCount(ActualProperties properties)
+    {
+        if (properties.isSingleNode()) {
+            return Optional.of(1);
+        }
+
+        return properties.getNodePartitioning()
+                .map(Partitioning::getHandle)
+                .map(PartitioningHandle::getConnectorHandle)
+                .filter(SystemPartitioningHandle.class::isInstance)
+                .map(SystemPartitioningHandle.class::cast)
+                .flatMap(SystemPartitioningHandle::getPartitionCount);
     }
 
     @VisibleForTesting

@@ -24,6 +24,7 @@ from topological import topological
 
 PRESTO_HOME = os.environ.get("PRESTO_HOME", os.environ.get("HOME") + "/presto")
 IGNORED_TYPES = {
+    "Boolean",
     "byte",
     "Integer",
     "Map",
@@ -47,6 +48,7 @@ language = {
             r"byte\[\]": "List<byte>",
             "OptionalInt": "Optional<int>",
             "boolean": "bool",
+            "Boolean": "bool",
             "long": "int64_t",
             "List<byte>": "String",
             r"Set<(.*)>": r"List<\1>",
@@ -63,6 +65,7 @@ language = {
             "OptionalInt": "Optional<int>",
             "boolean": "bool",
             "int": "int32",
+            "Boolean": "bool",
             "long": "int64",
             "String": "string",
             "List<byte>": "bytes",
@@ -152,6 +155,16 @@ def add_extra(class_name, fileroot, config, lang, classes, depends):
     if "UpdateFields" in config and class_name in config.UpdateFields:
         for type, name in config.UpdateFields[class_name].items():
             update_field(class_name, name, type, classes)
+
+    excluded_fields = config.get("ExcludeFields", {}).get(class_name, [])
+    optional_json_fields = config.get("OptionalJsonFields", {}).get(class_name, [])
+    classes[class_name].fields = [
+        field
+        for field in classes[class_name].fields
+        if field.field_name not in excluded_fields
+    ]
+    for field in classes[class_name].fields:
+        field.json_optional = field.field_name in optional_json_fields
 
 
 def update_field(class_name, name, type, classes):

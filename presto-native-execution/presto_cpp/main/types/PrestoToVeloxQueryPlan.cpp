@@ -15,11 +15,16 @@
 // clang-format off
 #include "presto_cpp/main/common/Configs.h"
 #include "presto_cpp/main/connectors/PrestoToVeloxConnector.h"
+#include "presto_cpp/main/properties/session/SessionProperties.h"
 #include "presto_cpp/main/types/PrestoTaskId.h"
 #include "presto_cpp/main/types/PrestoToVeloxQueryPlan.h"
+#include "presto_cpp/presto_protocol/core/presto_protocol_core.h"
+#include <folly/container/F14Map.h>
+#include <folly/container/F14Set.h>
 #include <folly/io/IOBuf.h>
 #include <velox/type/TypeUtil.h>
 #include <velox/type/Filter.h>
+#include "velox/connectors/hive/HiveConfig.h"
 #include "velox/core/QueryCtx.h"
 #include "velox/exec/HashPartitionFunction.h"
 #include "velox/exec/RoundRobinPartitionFunction.h"
@@ -127,11 +132,15 @@ std::shared_ptr<connector::ColumnHandle> toColumnHandle(
 
 std::shared_ptr<connector::ConnectorTableHandle> toConnectorTableHandle(
     const protocol::TableHandle& tableHandle,
+    const protocol::Map<
+        protocol::VariableReferenceExpression,
+        std::shared_ptr<protocol::ColumnHandle>>& assignments,
     const VeloxExprConverter& exprConverter,
     const TypeParser& typeParser) {
   const auto& connector =
       getPrestoToVeloxConnector(tableHandle.connectorHandle->_type);
-  return connector.toVeloxTableHandle(tableHandle, exprConverter, typeParser);
+  return connector.toVeloxTableHandle(
+      tableHandle, assignments, exprConverter, typeParser);
 }
 
 std::shared_ptr<connector::ConnectorTableHandle>
@@ -1060,8 +1069,8 @@ VeloxQueryPlanConverterBase::toVeloxQueryPlan(
     assignments.emplace(
         variable.name, toColumnHandle(columnHandle.get(), typeParser_));
   }
-  auto connectorTableHandle =
-      toConnectorTableHandle(node->table, exprConverter_, typeParser_);
+  auto connectorTableHandle = toConnectorTableHandle(
+      node->table, node->assignments, exprConverter_, typeParser_);
   return std::make_shared<core::TableScanNode>(
       node->id, rowType, connectorTableHandle, assignments);
 }
@@ -1566,6 +1575,104 @@ VeloxQueryPlanConverterBase::toVeloxQueryPlan(
       toVeloxQueryPlan(node->source, tableWriteInfo, taskId));
 }
 
+namespace {
+
+// Returns the names of the target table columns carrying a NOT NULL
+// constraint, in the form core::InsertTableHandle::notNullColumns() and the
+// TableWriter operator match against.
+//
+// 'sourceVariables' and 'targetTableColumnNames' are parallel: the value of
+// 'sourceVariables[i]' is written to target table column
+// 'targetTableColumnNames[i]'. 'notNullSourceVariables' names the constrained
+// columns by source variable and holds no duplicates, whereas the same source
+// variable can occupy several positions of 'sourceVariables' - the planner
+// collapses identical projections, so 'INSERT INTO t (c1, c2) SELECT x, x'
+// writes one variable to two columns. Every position a constrained variable
+// occupies contributes its target table column name to the result.
+//
+// Raises a system error if a constrained source variable is absent from
+// 'sourceVariables', since enforcement for that column would otherwise be
+// dropped silently.
+folly::F14FastSet<std::string> toNotNullColumnNames(
+    const protocol::List<protocol::VariableReferenceExpression>&
+        notNullSourceVariables,
+    const protocol::List<protocol::VariableReferenceExpression>&
+        sourceVariables,
+    const protocol::List<protocol::String>& targetTableColumnNames) {
+  VELOX_CHECK_EQ(
+      sourceVariables.size(),
+      targetTableColumnNames.size(),
+      "TableWriter source variables and target table column names must have the same size");
+
+  folly::F14FastSet<std::string> notNullTargetTableColumnNames;
+  if (notNullSourceVariables.empty()) {
+    return notNullTargetTableColumnNames;
+  }
+
+  // A source variable can feed more than one target table column, so keep every
+  // target table column name it is written to. The views are into the plan
+  // node, which outlives this call.
+  folly::F14FastMap<std::string_view, std::vector<std::string_view>>
+      targetTableColumnNamesBySourceVariable;
+  targetTableColumnNamesBySourceVariable.reserve(sourceVariables.size());
+  for (size_t i = 0; i < sourceVariables.size(); ++i) {
+    targetTableColumnNamesBySourceVariable[sourceVariables[i].name].push_back(
+        targetTableColumnNames[i]);
+  }
+
+  notNullTargetTableColumnNames.reserve(notNullSourceVariables.size());
+  for (const auto& variable : notNullSourceVariables) {
+    const auto it = targetTableColumnNamesBySourceVariable.find(variable.name);
+    // The planner derives notNullColumnVariables from the same list as the
+    // TableWriter source variables, so a miss is an inconsistent plan from the
+    // coordinator rather than bad user input. Fail loudly instead of dropping
+    // the constraint silently.
+    VELOX_CHECK(
+        it != targetTableColumnNamesBySourceVariable.end(),
+        "NOT NULL column variable is not among the TableWriter source variables: {}",
+        variable.name);
+    for (const auto& targetTableColumnName : it->second) {
+      notNullTargetTableColumnNames.emplace(targetTableColumnName);
+    }
+  }
+  return notNullTargetTableColumnNames;
+}
+
+// Resolves the partition-overwrite behavior Velox requires on
+// HiveInsertTableHandle from the Hive session properties already carried
+// by 'queryCtx', mirroring HiveConfig::insertExistingPartitionsBehavior:
+// the session property wins and the default is kError. This copies the
+// behavior the legacy Velox constructor used to provide (leave the
+// behavior unset and let the writers read the session property): the value
+// is decided here, at handle-build time, and passed explicitly. The HiveConfig
+// is only the resolver: its connector config supplies the default, while
+// the session value comes from the connector session properties. A
+// catalog config file default is not consulted, matching how the value
+// arrives in a task request. Returns kError when there is no QueryCtx
+// (tests and sidecar conversion) or no session properties for the
+// catalog.
+connector::hive::HiveConfig::InsertExistingPartitionsBehavior
+resolveInsertExistingPartitionsBehavior(
+    const core::QueryCtx* queryCtx,
+    const std::string& connectorId) {
+  constexpr auto kDefaultBehavior =
+      connector::hive::HiveConfig::InsertExistingPartitionsBehavior::kError;
+  if (queryCtx == nullptr) {
+    return kDefaultBehavior;
+  }
+  const auto* sessionProperties =
+      queryCtx->connectorSessionProperties(connectorId);
+  if (sessionProperties == nullptr) {
+    return kDefaultBehavior;
+  }
+  const connector::hive::HiveConfig hiveConfig(
+      std::make_shared<config::ConfigBase>(
+          std::unordered_map<std::string, std::string>{}));
+  return hiveConfig.insertExistingPartitionsBehavior(sessionProperties);
+}
+
+} // namespace
+
 std::shared_ptr<const core::TableWriteNode>
 VeloxQueryPlanConverterBase::toVeloxQueryPlan(
     const std::shared_ptr<const protocol::TableWriterNode>& node,
@@ -1579,8 +1686,10 @@ VeloxQueryPlanConverterBase::toVeloxQueryPlan(
     connectorId = createHandle->handle.connectorId;
     auto& connector =
         getPrestoToVeloxConnector(createHandle->handle.connectorHandle->_type);
-    auto veloxHandle =
-        connector.toVeloxInsertTableHandle(createHandle.get(), typeParser_);
+    auto veloxHandle = connector.toVeloxInsertTableHandle(
+        createHandle.get(),
+        typeParser_,
+        resolveInsertExistingPartitionsBehavior(queryCtx_, connectorId));
     connectorInsertHandle = std::shared_ptr(std::move(veloxHandle));
   } else if (
       const auto insertHandle =
@@ -1589,8 +1698,10 @@ VeloxQueryPlanConverterBase::toVeloxQueryPlan(
     connectorId = insertHandle->handle.connectorId;
     auto& connector =
         getPrestoToVeloxConnector(insertHandle->handle.connectorHandle->_type);
-    auto veloxHandle =
-        connector.toVeloxInsertTableHandle(insertHandle.get(), typeParser_);
+    auto veloxHandle = connector.toVeloxInsertTableHandle(
+        insertHandle.get(),
+        typeParser_,
+        resolveInsertExistingPartitionsBehavior(queryCtx_, connectorId));
     connectorInsertHandle = std::shared_ptr(std::move(veloxHandle));
   }
 
@@ -1601,7 +1712,10 @@ VeloxQueryPlanConverterBase::toVeloxQueryPlan(
   }
 
   auto insertTableHandle = std::make_shared<core::InsertTableHandle>(
-      connectorId, connectorInsertHandle);
+      connectorId,
+      connectorInsertHandle,
+      toNotNullColumnNames(
+          node->notNullColumnVariables, node->columns, node->columnNames));
 
   const auto outputType = toRowType(
       generateOutputVariables(
@@ -1662,7 +1776,10 @@ VeloxQueryPlanConverterBase::toVeloxQueryPlan(
   }
 
   auto insertTableHandle = std::make_shared<core::InsertTableHandle>(
-      connectorId, connectorInsertHandle);
+      connectorId,
+      connectorInsertHandle,
+      toNotNullColumnNames(
+          node->notNullColumnVariables, node->columns, node->columnNames));
 
   const auto outputType = toRowType(
       generateOutputVariables(
@@ -1711,7 +1828,7 @@ VeloxQueryPlanConverterBase::toVeloxQueryPlan(
   }
 
   auto insertTableHandle = std::make_shared<core::InsertTableHandle>(
-      connectorId, connectorInsertHandle);
+      connectorId, connectorInsertHandle, folly::F14FastSet<std::string>{});
 
   // [ICEBERG-FIX bug 1B]: Build outputType from node->outputVariables
   // — the Java QueryPlanner.plan(Delete) now declares 3 vars
@@ -1958,7 +2075,9 @@ velox::core::PlanNodePtr VeloxQueryPlanConverterBase::toVeloxQueryPlan(
         connectorId);
   }
   auto insertTableHandle = std::make_shared<core::InsertTableHandle>(
-      connectorId, std::shared_ptr(std::move(veloxHandle)));
+      connectorId,
+      std::shared_ptr(std::move(veloxHandle)),
+      folly::F14FastSet<std::string>{});
 
   // 2. Translate source plan. The source is the IcebergMergeProcessorNode
   //    (Layer 3c) when the upstream pipeline went through the
@@ -2119,7 +2238,7 @@ VeloxQueryPlanConverterBase::toVeloxQueryPlan(
     const protocol::TaskId& taskId) {
   std::vector<core::FieldAccessTypedExprPtr> unnestFields;
   unnestFields.reserve(node->unnestVariables.size());
-  std::vector<std::string> unnestNames;
+  std::vector<std::optional<std::string>> unnestNames;
   for (const auto& [unnestField, outputVariables] : node->unnestVariables) {
     unnestFields.emplace_back(exprConverter_.toVeloxExpr(unnestField));
     for (const auto& output : outputVariables) {
@@ -2130,8 +2249,8 @@ VeloxQueryPlanConverterBase::toVeloxQueryPlan(
   return std::make_shared<core::UnnestNode>(
       node->id,
       toVeloxExprs(node->replicateVariables),
-      unnestFields,
-      unnestNames,
+      std::move(unnestFields),
+      std::move(unnestNames),
       node->ordinalityVariable ? std::optional{node->ordinalityVariable->name}
                                : std::nullopt,
       std::nullopt,
@@ -2332,6 +2451,7 @@ VeloxQueryPlanConverterBase::toVeloxQueryPlan(
       sortOrders,
       rowNumberColumnName,
       node->maxRowCountPerPartition,
+      node->partial,
       toVeloxQueryPlan(node->source, tableWriteInfo, taskId));
 }
 
@@ -2421,6 +2541,12 @@ core::PlanNodePtr VeloxQueryPlanConverterBase::toVeloxQueryPlan(
     const std::shared_ptr<const protocol::RPCNode>& node,
     const std::shared_ptr<protocol::TableWriteInfo>& tableWriteInfo,
     const protocol::TaskId& taskId) {
+  VELOX_CHECK_NOT_NULL(node, "RPC plan node must not be null");
+  VELOX_USER_CHECK(
+      node->streamingMode == protocol::RPCNodeStreamingMode::PER_ROW ||
+          node->streamingMode == protocol::RPCNodeStreamingMode::BATCH,
+      "RPCNode requires a concrete PER_ROW or BATCH streaming mode; "
+      "resolve request modes before native execution");
   // Convert the single source.
   auto sourceNode = toVeloxQueryPlan(node->source, tableWriteInfo, taskId);
 
@@ -2480,8 +2606,13 @@ core::PlanNodePtr VeloxQueryPlanConverterBase::toVeloxQueryPlan(
   // (arg[3]) for robustness, in case the Java protocol path has issues.
   // The Java->protocol path for streamingMode can fail when the options
   // argument is wrapped in CAST, so we parse the options here as a fallback.
-  parseRpcOptions(
-      node->arguments, pool_, veloxStreamingMode, dispatchBatchSize);
+  const auto executionPhase = node->executionPhase
+      ? *node->executionPhase
+      : protocol::RPCNodeExecutionPhase::INLINE;
+  if (executionPhase == protocol::RPCNodeExecutionPhase::INLINE) {
+    parseRpcOptions(
+        node->arguments, pool_, veloxStreamingMode, dispatchBatchSize);
+  }
 
   // Build explicit output type: source columns + RPC result column.
   // Specified explicitly to support column pruning optimizations.
@@ -2526,14 +2657,31 @@ core::PlanNodePtr VeloxQueryPlanConverterBase::toVeloxQueryPlan(
   auto call = std::make_shared<core::CallTypedExpr>(
       resultType, std::move(callInputs), node->functionName);
 
-  return std::make_shared<core::RPCNode>(
+  const char* executionPhaseName{"INLINE"};
+  switch (executionPhase) {
+    case protocol::RPCNodeExecutionPhase::SUBMIT:
+      executionPhaseName = "SUBMIT";
+      break;
+    case protocol::RPCNodeExecutionPhase::POLL:
+      executionPhaseName = "POLL";
+      break;
+    case protocol::RPCNodeExecutionPhase::COLLECT:
+      executionPhaseName = "COLLECT";
+      break;
+    case protocol::RPCNodeExecutionPhase::INLINE:
+    default:
+      break;
+  }
+
+  return facebook::presto::detail::makeRpcPlanNode(
       node->id,
       sourceNode,
       std::move(call),
       node->outputVariable.name,
       std::move(outputType),
       veloxStreamingMode,
-      dispatchBatchSize);
+      dispatchBatchSize,
+      executionPhaseName);
 }
 
 core::PlanNodePtr VeloxQueryPlanConverterBase::toVeloxQueryPlan(
@@ -2718,6 +2866,64 @@ protocol::PlanNodeId toPartitionedOutputNodeId(const protocol::PlanNodeId& id) {
 
 } // namespace
 
+std::string VeloxQueryPlanConverterBase::toVeloxTransportType(
+    const std::shared_ptr<protocol::TransportType>& transportType) const {
+  const std::string kInMemory{core::TransportKind::kInMemory};
+
+  // A missing annotation and HTTP both mean the built-in in-memory output
+  // buffering that the consumer drains over HTTP.
+  if (transportType == nullptr ||
+      *transportType == protocol::TransportType::HTTP) {
+    return kInMemory;
+  }
+  VELOX_CHECK(
+      *transportType == protocol::TransportType::ANY,
+      "Unsupported transport type: {}",
+      fmt::underlying(*transportType));
+
+  // ANY is permission, not instruction: BasePlanFragmenter sets it for every
+  // worker-to-worker edge without checking what any worker can do, so this
+  // worker decides.
+  //
+  // What it decides against is what is registered, rather than cuDF's own
+  // 'cudf.exchange'. That switch is read once, at registerCudf(), to decide
+  // whether the UCX transports get registered at all, and it says nothing about
+  // a build without the UCX exchange compiled in; probing the registries asks
+  // the question exec::Task will ask when it resolves the transport this
+  // converter names.
+  const bool available = SessionProperties::isCudfExchangeAvailable(queryCtx_);
+  const auto enabled = queryCtx_ != nullptr
+      ? queryCtx_->queryConfig().get<bool>(
+            SessionProperties::kCudfExchangeEnabledConfig)
+      : std::optional<bool>{};
+  const std::string kUcx{core::TransportKind::kUcx};
+
+  if (!enabled.has_value()) {
+    // The property is only sent when the query sets it, so an absent value
+    // means nobody asked for either transport. This is where the documented
+    // default of native_cudf_exchange_enabled applies: on where the transport
+    // is registered, off everywhere else.
+    return available ? kUcx : kInMemory;
+  }
+  if (!enabled.value()) {
+    return kInMemory;
+  }
+  // Explicitly enabled. Naming a transport that nothing registered is a hard
+  // user error in exec::Task and LocalPlanner, so this could be left to fail
+  // there, but it would fail per fragment with a message about an unknown
+  // transport id. Say what is wrong and which switch controls it instead.
+  VELOX_USER_CHECK(
+      available,
+      "{}=true, but the cuDF UCX exchange is disabled on this worker: no "
+      "transport is registered under '{}'. Enable it with 'cudf.exchange=true' "
+      "on a worker built with the UCX exchange, or unset {} to use the "
+      "in-memory exchange.",
+      SessionProperties::kCudfExchangeEnabled,
+      kUcx,
+      SessionProperties::kCudfExchangeEnabled);
+  return kUcx;
+}
+
 core::PlanFragment VeloxQueryPlanConverterBase::toVeloxQueryPlan(
     const protocol::PlanFragment& fragment,
     const std::shared_ptr<protocol::TableWriteInfo>& tableWriteInfo,
@@ -2777,6 +2983,12 @@ core::PlanFragment VeloxQueryPlanConverterBase::toVeloxQueryPlan(
   auto outputType = toRowType(partitioningScheme.outputLayout, typeParser_);
   const auto partitionedOutputNodeId =
       toPartitionedOutputNodeId(fragment.root->id);
+  // The transport this fragment sends its results over. The coordinator puts
+  // the same annotation on the consuming fragment's RemoteSourceNode, and both
+  // ends resolve it through toVeloxTransportType() against the same registries,
+  // so the two ends of an exchange edge agree.
+  const auto outputTransportKind =
+      toVeloxTransportType(fragment.outputTransportType);
 
   if (auto systemPartitioningHandle =
           std::dynamic_pointer_cast<protocol::SystemPartitioningHandle>(
@@ -2792,6 +3004,7 @@ core::PlanFragment VeloxQueryPlanConverterBase::toVeloxQueryPlan(
             partitionedOutputNodeId,
             outputType,
             toVeloxSerdeKind(partitioningScheme.encoding),
+            outputTransportKind,
             sourceNode);
         return planFragment;
       case protocol::SystemPartitioning::FIXED: {
@@ -2806,6 +3019,7 @@ core::PlanFragment VeloxQueryPlanConverterBase::toVeloxQueryPlan(
                   partitionedOutputNodeId,
                   outputType,
                   toVeloxSerdeKind(partitioningScheme.encoding),
+                  outputTransportKind,
                   sourceNode);
               return planFragment;
             }
@@ -2819,6 +3033,7 @@ core::PlanFragment VeloxQueryPlanConverterBase::toVeloxQueryPlan(
                     std::make_shared<RoundRobinPartitionFunctionSpec>(),
                     outputType,
                     toVeloxSerdeKind(partitioningScheme.encoding),
+                    outputTransportKind,
                     sourceNode);
             return planFragment;
           }
@@ -2832,6 +3047,7 @@ core::PlanFragment VeloxQueryPlanConverterBase::toVeloxQueryPlan(
                   partitionedOutputNodeId,
                   outputType,
                   toVeloxSerdeKind(partitioningScheme.encoding),
+                  outputTransportKind,
                   sourceNode);
               return planFragment;
             }
@@ -2846,6 +3062,7 @@ core::PlanFragment VeloxQueryPlanConverterBase::toVeloxQueryPlan(
                         inputType, keyChannels, constValues),
                     outputType,
                     toVeloxSerdeKind(partitioningScheme.encoding),
+                    outputTransportKind,
                     sourceNode);
             return planFragment;
           }
@@ -2855,6 +3072,7 @@ core::PlanFragment VeloxQueryPlanConverterBase::toVeloxQueryPlan(
                 1,
                 outputType,
                 toVeloxSerdeKind(partitioningScheme.encoding),
+                outputTransportKind,
                 sourceNode);
             return planFragment;
           }
@@ -2874,6 +3092,7 @@ core::PlanFragment VeloxQueryPlanConverterBase::toVeloxQueryPlan(
             partitionedOutputNodeId,
             std::move(outputType),
             toVeloxSerdeKind(partitioningScheme.encoding),
+            outputTransportKind,
             std::move(sourceNode));
         return planFragment;
       }
@@ -2893,6 +3112,7 @@ core::PlanFragment VeloxQueryPlanConverterBase::toVeloxQueryPlan(
         partitionedOutputNodeId,
         outputType,
         toVeloxSerdeKind(partitioningScheme.encoding),
+        outputTransportKind,
         sourceNode);
     return planFragment;
   }
@@ -2909,6 +3129,7 @@ core::PlanFragment VeloxQueryPlanConverterBase::toVeloxQueryPlan(
       std::shared_ptr(std::move(spec)),
       toRowType(partitioningScheme.outputLayout, typeParser_),
       toVeloxSerdeKind(partitioningScheme.encoding),
+      outputTransportKind,
       sourceNode);
   return planFragment;
 }
@@ -2917,10 +3138,15 @@ core::PlanNodePtr VeloxQueryPlanConverterBase::toVeloxQueryPlan(
     const std::shared_ptr<const protocol::OutputNode>& node,
     const std::shared_ptr<protocol::TableWriteInfo>& tableWriteInfo,
     const protocol::TaskId& taskId) {
+  // The output stage's results are fetched by the coordinator, which speaks
+  // only HTTP, so this edge is always the in-memory transport regardless of any
+  // annotation. BasePlanFragmenter agrees — it marks coordinator-facing edges
+  // HTTP — but this does not depend on that.
   return core::PartitionedOutputNode::single(
       node->id,
       toRowType(node->outputVariables, typeParser_),
       "Presto",
+      std::string{core::TransportKind::kInMemory},
       toVeloxQueryPlan(node->source, tableWriteInfo, taskId));
 }
 
@@ -2929,6 +3155,10 @@ core::PlanNodePtr VeloxInteractiveQueryPlanConverter::toVeloxQueryPlan(
     const std::shared_ptr<protocol::TableWriteInfo>& /*tableWriteInfo*/,
     const protocol::TaskId& taskId) {
   auto rowType = toRowType(node->outputVariables, typeParser_);
+  // The transport this fragment reads its input over. The producing fragment's
+  // output carries the same annotation and resolves it the same way, so both
+  // ends of the exchange edge agree.
+  auto inputTransportKind = toVeloxTransportType(node->transportType);
   if (node->orderingScheme) {
     std::vector<core::FieldAccessTypedExprPtr> sortingKeys;
     std::vector<core::SortOrder> sortingOrders;
@@ -2944,10 +3174,14 @@ core::PlanNodePtr VeloxInteractiveQueryPlanConverter::toVeloxQueryPlan(
         rowType,
         sortingKeys,
         sortingOrders,
-        toVeloxSerdeKind(node->encoding));
+        toVeloxSerdeKind(node->encoding),
+        std::move(inputTransportKind));
   }
   return std::make_shared<core::ExchangeNode>(
-      node->id, rowType, toVeloxSerdeKind(node->encoding));
+      node->id,
+      rowType,
+      toVeloxSerdeKind(node->encoding),
+      std::move(inputTransportKind));
 }
 
 connector::CommitStrategy
@@ -2986,11 +3220,14 @@ core::PlanFragment VeloxBatchQueryPlanConverter::toVeloxQueryPlan(
             "broadcast-write-gather",
             std::vector{partitionedOutputNode->sources()}));
 
+    // Batch broadcast results are written to storage by BroadcastWrite and read
+    // back from there, so this edge never crosses a worker-to-worker transport.
     planFragment.planNode = core::PartitionedOutputNode::broadcast(
         partitionedOutputNode->id(),
         1,
         broadcastWriteNode->outputType(),
         "Presto",
+        std::string{core::TransportKind::kInMemory},
         {broadcastWriteNode});
     return planFragment;
   }
@@ -3086,9 +3323,14 @@ core::PlanNodePtr VeloxBatchQueryPlanConverter::toVeloxQueryPlan(
     const std::shared_ptr<protocol::TableWriteInfo>& /* tableWriteInfo */,
     const protocol::TaskId& taskId) {
   auto rowType = toRowType(node->outputVariables, typeParser_);
-  // Broadcast exchange source.
+  // Broadcast exchange source. Batch broadcast data is read back from storage,
+  // so this edge never crosses a worker-to-worker transport.
   if (node->exchangeType == protocol::ExchangeNodeType::REPLICATE) {
-    return std::make_shared<core::ExchangeNode>(node->id, rowType, "Presto");
+    return std::make_shared<core::ExchangeNode>(
+        node->id,
+        rowType,
+        "Presto",
+        std::string{core::TransportKind::kInMemory});
   }
   // Partitioned shuffle exchange source.
   // Use MaterializedExchangeNode when batch exchange I/O is enabled, unless the

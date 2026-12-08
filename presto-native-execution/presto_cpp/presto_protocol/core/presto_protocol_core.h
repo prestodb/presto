@@ -25,9 +25,9 @@
 #include <regex>
 #include <set>
 #include <string>
-
-#include <folly/Format.h>
 #include <utility>
+
+#include <folly/String.h>
 #include "presto_cpp/external/json/nlohmann/json.hpp"
 #include "presto_cpp/presto_protocol/core/DataSize.h"
 #include "presto_cpp/presto_protocol/core/Duration.h"
@@ -1860,6 +1860,7 @@ void from_json(const json& j, MemoryPoolInfo& p);
 namespace facebook::presto::protocol {
 struct MemoryInfo {
   DataSize totalNodeMemory = {};
+  std::shared_ptr<int64_t> systemMemoryBytes = {};
   Map<MemoryPoolId, MemoryPoolInfo> pools = {};
 };
 void to_json(json& j, const MemoryInfo& p);
@@ -2229,7 +2230,17 @@ void to_json(json& j, const ProjectNode& p);
 void from_json(const json& j, ProjectNode& p);
 } // namespace facebook::presto::protocol
 namespace facebook::presto::protocol {
-enum class RPCNodeStreamingMode { PER_ROW, BATCH, AUTOMATIC };
+enum class RPCNodeExecutionPhase { INLINE, SUBMIT, POLL, COLLECT };
+extern void to_json(json& j, const RPCNodeExecutionPhase& e);
+extern void from_json(const json& j, RPCNodeExecutionPhase& e);
+} // namespace facebook::presto::protocol
+namespace facebook::presto::protocol {
+enum class RPCNodeStreamingMode {
+  PER_ROW,
+  BATCH,
+  BATCH_DEFERRED,
+  AUTOMATIC,
+};
 extern void to_json(json& j, const RPCNodeStreamingMode& e);
 extern void from_json(const json& j, RPCNodeStreamingMode& e);
 } // namespace facebook::presto::protocol
@@ -2242,6 +2253,8 @@ struct RPCNode : public PlanNode {
   VariableReferenceExpression outputVariable = {};
   RPCNodeStreamingMode streamingMode = {};
   Integer dispatchBatchSize = {};
+  std::shared_ptr<RPCNodeExecutionPhase> executionPhase = {};
+  List<std::shared_ptr<RowExpression>> inputGroupingExpressions = {};
 
   RPCNode() noexcept;
 };

@@ -73,10 +73,12 @@ public class PrestoSparkConfig
     private boolean adaptiveJoinSideSwitchingEnabled;
     private String nativeExecutionBroadcastBasePath;
     private boolean nativeTerminateWithCoreWhenUnresponsiveEnabled;
+    private boolean nativeExecutionCompressTaskUpdateEnabled;
     private Duration nativeTerminateWithCoreTimeout = new Duration(5, MINUTES);
     private boolean isDynamicPrestoMemoryPoolTuningEnabled;
     private double dynamicPrestoMemoryPoolTuningFraction = 0.7;
     private int attemptNumberToApplyDynamicMemoryPoolTuning = 1;
+    private boolean deferNativeExecutorTempStorage;
 
     public boolean isSparkPartitionCountAutoTuneEnabled()
     {
@@ -530,6 +532,19 @@ public class PrestoSparkConfig
         return this;
     }
 
+    public boolean isNativeExecutionCompressTaskUpdateEnabled()
+    {
+        return nativeExecutionCompressTaskUpdateEnabled;
+    }
+
+    @Config("native-execution-compress-task-update-enabled")
+    @ConfigDescription("Zstd-compress the task update request sent to the native worker")
+    public PrestoSparkConfig setNativeExecutionCompressTaskUpdateEnabled(boolean nativeExecutionCompressTaskUpdateEnabled)
+    {
+        this.nativeExecutionCompressTaskUpdateEnabled = nativeExecutionCompressTaskUpdateEnabled;
+        return this;
+    }
+
     public boolean isNativeTerminateWithCoreWhenUnresponsiveEnabled()
     {
         return nativeTerminateWithCoreWhenUnresponsiveEnabled;
@@ -594,6 +609,22 @@ public class PrestoSparkConfig
     public PrestoSparkConfig setAttemptNumberToApplyDynamicMemoryPoolTuning(int attemptNumberToApplyDynamicMemoryPoolTuning)
     {
         this.attemptNumberToApplyDynamicMemoryPoolTuning = attemptNumberToApplyDynamicMemoryPoolTuning;
+        return this;
+    }
+
+    public boolean isDeferNativeExecutorTempStorage()
+    {
+        return deferNativeExecutorTempStorage;
+    }
+
+    @Config("spark.defer-native-executor-temp-storage")
+    @ConfigDescription("On executors that run native execution, create each temp storage other than local on first use " +
+            "instead of at startup. These executors decode the native temp storage handle with " +
+            "NativeExecutionTaskFactory.deserializeNativeTempStorageHandle(), which reads the local temp storage " +
+            "format; override it when experimental.spiller.spiller-temp-storage is not local")
+    public PrestoSparkConfig setDeferNativeExecutorTempStorage(boolean deferNativeExecutorTempStorage)
+    {
+        this.deferNativeExecutorTempStorage = deferNativeExecutorTempStorage;
         return this;
     }
 }

@@ -51,6 +51,7 @@ import com.facebook.presto.sql.analyzer.FeaturesConfig;
 import com.facebook.presto.sql.planner.PartitioningProviderManager;
 import com.facebook.presto.sql.planner.PlanFragment;
 import com.facebook.presto.sql.planner.SplitSourceFactory;
+import com.facebook.presto.sql.planner.plan.RPCNode;
 import com.facebook.presto.sql.planner.plan.RemoteSourceNode;
 import com.google.common.collect.ArrayListMultimap;
 import com.google.common.collect.ImmutableList;
@@ -75,18 +76,19 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import static com.facebook.presto.SystemSessionProperties.isNativeExecutionEnabled;
+import static com.facebook.presto.spark.PrestoSparkSessionProperties.isAdaptiveQueryExecutionEnabled;
 import static com.facebook.presto.spark.util.PrestoSparkUtils.classTag;
 import static com.facebook.presto.spark.util.PrestoSparkUtils.serializeZstdCompressed;
 import static com.facebook.presto.spi.StandardErrorCode.NOT_SUPPORTED;
 import static com.facebook.presto.sql.planner.SystemPartitioningHandle.ARBITRARY_DISTRIBUTION;
 import static com.facebook.presto.sql.planner.SystemPartitioningHandle.COORDINATOR_DISTRIBUTION;
-import static com.facebook.presto.sql.planner.SystemPartitioningHandle.FIXED_ARBITRARY_DISTRIBUTION;
 import static com.facebook.presto.sql.planner.SystemPartitioningHandle.FIXED_BROADCAST_DISTRIBUTION;
-import static com.facebook.presto.sql.planner.SystemPartitioningHandle.FIXED_HASH_DISTRIBUTION;
 import static com.facebook.presto.sql.planner.SystemPartitioningHandle.FIXED_PASSTHROUGH_DISTRIBUTION;
 import static com.facebook.presto.sql.planner.SystemPartitioningHandle.SCALED_WRITER_DISTRIBUTION;
 import static com.facebook.presto.sql.planner.SystemPartitioningHandle.SINGLE_DISTRIBUTION;
 import static com.facebook.presto.sql.planner.SystemPartitioningHandle.SOURCE_DISTRIBUTION;
+import static com.facebook.presto.sql.planner.SystemPartitioningHandle.isFixedHash;
+import static com.facebook.presto.sql.planner.SystemPartitioningHandle.isFixedRoundRobin;
 import static com.facebook.presto.sql.planner.optimizations.PlanNodeSearcher.searchFrom;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.collect.ImmutableMap.toImmutableMap;
@@ -155,8 +157,8 @@ public class PrestoSparkRddFactory
         checkArgument(!partitioning.equals(ARBITRARY_DISTRIBUTION), "ARBITRARY_DISTRIBUTION is not expected to be set as a fragment distribution");
 
         if (partitioning.equals(SINGLE_DISTRIBUTION) ||
-                partitioning.equals(FIXED_HASH_DISTRIBUTION) ||
-                partitioning.equals(FIXED_ARBITRARY_DISTRIBUTION) ||
+                isFixedHash(partitioning) ||
+                isFixedRoundRobin(partitioning) ||
                 partitioning.equals(SOURCE_DISTRIBUTION) ||
                 partitioning.getConnectorId().isPresent()) {
             return createRdd(
@@ -256,13 +258,23 @@ public class PrestoSparkRddFactory
             taskSourceRdd = Optional.empty();
         }
 
+        boolean outputIndeterminate = searchFrom(fragment.getRoot())
+                .where(node -> node instanceof RPCNode && ((RPCNode) node).getExecutionPhase() == RPCNode.ExecutionPhase.SUBMIT)
+                .findFirst().isPresent();
+        if (outputIndeterminate && !PrestoSparkTaskRdd.supportsIndeterminateOutput()) {
+            throw new PrestoException(NOT_SUPPORTED, "BATCH_DEFERRED requires Spark 3");
+        }
+        if (outputIndeterminate && isNativeExecutionEnabled(session) && isAdaptiveQueryExecutionEnabled(session)) {
+            throw new PrestoException(NOT_SUPPORTED, "BATCH_DEFERRED does not support native adaptive query execution");
+        }
         if (isNativeExecutionEnabled(session)) {
             return JavaPairRDD.fromRDD(
                     PrestoSparkNativeTaskRdd.create(
                             sparkContext.sc(),
                             taskSourceRdd,
                             shuffleInputRddMap,
-                            taskProcessor).setName(getRDDName(fragment.getId().getId())),
+                            taskProcessor,
+                            outputIndeterminate).setName(getRDDName(fragment.getId().getId())),
                     classTag(MutablePartitionId.class),
                     classTag(outputType));
         }
@@ -272,7 +284,8 @@ public class PrestoSparkRddFactory
                             sparkContext.sc(),
                             taskSourceRdd,
                             shuffleInputRddMap,
-                            taskProcessor).setName(getRDDName(fragment.getId().getId())),
+                            taskProcessor,
+                            outputIndeterminate).setName(getRDDName(fragment.getId().getId())),
                     classTag(MutablePartitionId.class),
                     classTag(outputType));
         }

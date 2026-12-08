@@ -11,10 +11,24 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+
 #include "presto_cpp/main/properties/session/SessionProperties.h"
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+
+#include <fmt/format.h>
 #include <folly/Conv.h>
+
+#include <velox/common/base/Exceptions.h>
+#include "presto_cpp/main/common/Configs.h"
 #include "presto_cpp/main/common/Utils.h"
+#include "velox/core/PlanNode.h"
 #include "velox/core/QueryConfig.h"
+#include "velox/exec/ExchangeTransportRegistry.h"
+#include "velox/exec/OutputTransportRegistry.h"
 #include "velox/type/Type.h"
 
 using namespace facebook::velox;
@@ -27,11 +41,59 @@ SessionProperties* SessionProperties::instance() {
   return instance.get();
 }
 
+bool SessionProperties::isCudfExchangeAvailable(
+    const velox::core::QueryCtx* queryCtx) {
+  const std::string kUcx{velox::core::TransportKind::kUcx};
+  // Both ends: the producing task resolves the output transport and the
+  // consuming task the exchange one, so an edge is only usable when both are
+  // registered.
+  if (queryCtx != nullptr) {
+    return velox::exec::ExchangeTransportRegistry::tryGet(*queryCtx, kUcx) !=
+        nullptr &&
+        velox::exec::OutputTransportRegistry::tryGet(*queryCtx, kUcx) !=
+        nullptr;
+  }
+  return velox::exec::ExchangeTransportRegistry::tryGet(kUcx) != nullptr &&
+      velox::exec::OutputTransportRegistry::tryGet(kUcx) != nullptr;
+}
+
 // List of native session properties is kept as the source of truth here.
 SessionProperties::SessionProperties() {
   using velox::core::QueryConfig;
   // Use empty instance to get default property values.
   QueryConfig c{{}};
+
+  // A constant default, so that it does not depend on when this singleton is
+  // first created relative to registerCudf(). The coordinator sends this
+  // property only when a query sets it, so the default never reaches the plan
+  // converter, which resolves an unset value per exchange edge from what this
+  // worker has registered.
+  addSessionProperty(
+      kCudfExchangeEnabled,
+      "Native Execution only. Whether this query's worker-to-worker exchanges "
+      "may use the cuDF UCX transport. When unset, the worker decides: it uses "
+      "the transport where it is registered, which is a worker with "
+      "'cudf.exchange' enabled in a build that has the UCX exchange, and the "
+      "in-memory transport elsewhere. Leaving it unset is therefore not the "
+      "same as setting it false, which always uses the in-memory transport. "
+      "Setting it true on a worker without the transport fails the query "
+      "instead of silently using the in-memory transport.",
+      BOOLEAN(),
+      false,
+      kCudfExchangeEnabledConfig,
+      "false");
+
+  addSessionProperty(
+      kTaskNoProgressTimeoutMs,
+      "Presto-on-Spark only. Maximum time without task progress in milliseconds. "
+      "Zero disables the timeout. Defaults to the worker's "
+      "driver.cancel-tasks-with-stuck-operators-threshold-ms config.",
+      BIGINT(),
+      false,
+      kTaskNoProgressTimeoutMs,
+      std::to_string(
+          SystemConfig::instance()
+              ->driverCancelTasksWithStuckOperatorsThresholdMs()));
 
   addSessionProperty(
       kExprEvalSimplified,
@@ -75,6 +137,24 @@ SessionProperties::SessionProperties() {
       std::to_string(c.maxExtendedPartialAggregationMemoryUsage()));
 
   addSessionProperty(
+      kAbandonPartialAggregationMinRows,
+      "Number of input rows to receive before starting to check whether to "
+      "abandon partial aggregation.",
+      INTEGER(),
+      false,
+      QueryConfig::kAbandonPartialAggregationMinRows,
+      std::to_string(c.abandonPartialAggregationMinRows()));
+
+  addSessionProperty(
+      kAbandonPartialAggregationMinPct,
+      "Abandons partial aggregation if number of groups equals or exceeds this "
+      "percentage of the number of input rows.",
+      INTEGER(),
+      false,
+      QueryConfig::kAbandonPartialAggregationMinPct,
+      std::to_string(c.abandonPartialAggregationMinPct()));
+
+  addSessionProperty(
       kMaxSpillLevel,
       "Native Execution only. The maximum allowed spilling level for hash join "
       "build. 0 is the initial spilling level, -1 means unlimited.",
@@ -100,6 +180,16 @@ SessionProperties::SessionProperties() {
       std::to_string(c.maxSpillBytes()));
 
   addSessionProperty(
+      kHashProbeBloomFilterPushdownMaxSize,
+      "Native Execution only. Maximum size in bytes of the Bloom filter that a "
+      "hash join builds from its build-side keys and pushes down to the "
+      "probe-side table scan. 0 disables the push-down.",
+      BIGINT(),
+      false,
+      QueryConfig::kHashProbeBloomFilterPushdownMaxSize,
+      std::to_string(c.hashProbeBloomFilterPushdownMaxSize()));
+
+  addSessionProperty(
       kRpcRateLimiterAdaptiveEnabled,
       "Native Execution only. Enable the adaptive per-tier RPC rate limiter "
       "(AIMD on the backend rate-limit/timeout overload signal).",
@@ -110,8 +200,8 @@ SessionProperties::SessionProperties() {
 
   addSessionProperty(
       kRpcRateLimiterMinLimit,
-      "Native Execution only. Floor for the adaptive RPC rate limiter's "
-      "per-tier max-pending cap.",
+      "Native Execution only. Integral override for the adaptive RPC "
+      "congestion-window floor. Zero delegates to the backend policy.",
       BIGINT(),
       false,
       QueryConfig::kRpcRateLimiterMinLimit,
@@ -120,7 +210,9 @@ SessionProperties::SessionProperties() {
   addSessionProperty(
       kRpcRateLimiterDecreaseFactor,
       "Native Execution only. Multiplicative-decrease factor for the adaptive "
-      "RPC rate limiter's per-tier max-pending cap on each overload drain.",
+      "RPC rate limiter's per-tier window. Canonical typed overload completions "
+      "from the same admitted epoch are coalesced; function-specific aggregate "
+      "overload verdicts apply at driver consumption.",
       DOUBLE(),
       false,
       QueryConfig::kRpcRateLimiterDecreaseFactor,
@@ -128,13 +220,56 @@ SessionProperties::SessionProperties() {
 
   addSessionProperty(
       kRpcRateLimiterMaxLimit,
-      "Native Execution only. Ceiling for the per-tier RPC rate-limiter "
-      "max-pending cap (0 = built-in default). Raise for high-latency backends "
-      "so admission-controlled dispatch can run at high concurrency.",
+      "Native Execution only. Legacy per-tier RPC rate-limiter ceiling. "
+      "Default 200; zero defers to the function or built-in legacy limit. "
+      "Superseded by native_rpc_ratelimiter_hard_limit when non-negative.",
       BIGINT(),
       false,
       QueryConfig::kRpcRateLimiterMaxLimit,
       folly::to<std::string>(c.rpcRateLimiterMaxLimit()));
+
+  addSessionProperty(
+      kRpcRateLimiterTightenLimit,
+      "Native Execution only. When true, a positive "
+      "native_rpc_ratelimiter_max_limit can only lower the function ceiling "
+      "instead of replacing it: the smaller applies. Ignored when "
+      "native_rpc_ratelimiter_hard_limit is zero or more.",
+      BOOLEAN(),
+      false,
+      QueryConfig::kRpcRateLimiterTightenLimit,
+      util::boolToLowerCaseString(c.rpcRateLimiterTightenLimit()));
+
+  addSessionProperty(
+      kRpcRateLimiterHardLimit,
+      "Native Execution only. Versioned per-tier RPC hard ceiling. Minus one "
+      "preserves legacy max-limit semantics for mixed-version rollout. Zero "
+      "adds no session ceiling; a positive value combines with the function "
+      "ceiling.",
+      BIGINT(),
+      false,
+      "rpc.ratelimiter.hard_limit",
+      "-1");
+
+  addSessionProperty(
+      kRpcCongestionBatchStartWindow,
+      "Native Execution only. Initial per-driver BATCH RPC congestion window. "
+      "Zero preserves the default of 2; positive values are clamped to the "
+      "window bounds.",
+      BIGINT(),
+      false,
+      QueryConfig::kRpcCongestionBatchStartWindow,
+      fmt::to_string(c.rpcCongestionBatchStartWindow()));
+
+  addSessionProperty(
+      kRpcCongestionAsyncGrowthMaxWindow,
+      "Native Execution only. Cap for per-driver BATCH window growth on clean "
+      "completions that carry no usable latency sample. Zero disables recovery "
+      "growth; overload may still shrink the window. Positive values enable "
+      "bounded additive growth.",
+      BIGINT(),
+      false,
+      QueryConfig::kRpcCongestionAsyncGrowthMaxWindow,
+      fmt::to_string(c.rpcCongestionAsyncGrowthMaxWindow()));
 
   addSessionProperty(
       kRpcCongestionMaxWindow,
@@ -465,6 +600,17 @@ SessionProperties::SessionProperties() {
       // in the coordinator.
       "false");
 
+  // `legacy_timestamp_with_timezone` is the inverse of the Velox config; the
+  // value is inverted when converting session properties to Velox configs.
+  addSessionProperty(
+      kLegacyTimestampWithTimezone,
+      "Native Execution only. Render TIMESTAMP WITH TIME ZONE values in each "
+      "value's embedded time zone instead of the session time zone.",
+      BOOLEAN(),
+      false,
+      QueryConfig::kIgnoreTimeZoneLabel,
+      util::boolToLowerCaseString(!c.ignoreTimeZoneLabel()));
+
   // TODO: remove this once cpu driver slicing config is turned on by default in
   // Velox.
   addSessionProperty(
@@ -732,6 +878,17 @@ SessionProperties::SessionProperties() {
       QueryConfig::kAggregationMemoryCompactionReclaimEnabled,
       util::boolToLowerCaseString(
           c.aggregationMemoryCompactionReclaimEnabled()));
+
+  addSessionProperty(
+      kBroadcastFileDescriptorEnabled,
+      "Native Execution only. If true, the storage broadcast writer serializes "
+      "a file descriptor alongside each broadcast file so readers can open it "
+      "without a per-reader metadata lookup. Set false to fall back to path "
+      "opens.",
+      BOOLEAN(),
+      false,
+      std::nullopt,
+      "true");
 }
 
 bool SessionProperties::useVeloxGeospatialJoin() const {

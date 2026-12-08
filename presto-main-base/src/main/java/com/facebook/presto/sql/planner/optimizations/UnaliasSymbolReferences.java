@@ -133,7 +133,8 @@ public class UnaliasSymbolReferences
     }
 
     @Override
-    public PlanOptimizerResult optimize(PlanNode plan, Session session, TypeProvider types, VariableAllocator variableAllocator, PlanNodeIdAllocator idAllocator, WarningCollector warningCollector)
+    public PlanOptimizerResult optimize(PlanNode plan, Session session, TypeProvider types, VariableAllocator variableAllocator,
+                                        PlanNodeIdAllocator idAllocator, WarningCollector warningCollector, boolean forceEnableOptimizer)
     {
         requireNonNull(plan, "plan is null");
         requireNonNull(session, "session is null");
@@ -849,16 +850,8 @@ public class UnaliasSymbolReferences
             List<String> newArgumentColumns = node.getArgumentColumns().stream()
                     .map(this::canonicalizeColumnName)
                     .collect(toImmutableList());
-            return new RPCNode(
-                    node.getSourceLocation(),
-                    node.getId(),
-                    source,
-                    node.getFunctionName(),
-                    newArguments,
-                    newArgumentColumns,
-                    canonicalize(node.getOutputVariable()),
-                    node.getStreamingMode(),
-                    node.getDispatchBatchSize());
+            List<RowExpression> groupingExpressions = node.getInputGroupingExpressions().stream().map(this::canonicalize).collect(toImmutableList());
+            return node.rewrite(source, newArguments, newArgumentColumns, canonicalize(node.getOutputVariable()), groupingExpressions);
         }
 
         @Override

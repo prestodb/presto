@@ -193,8 +193,8 @@ For example, if the base URL is ``http://localhost:8080`` and you have a
 function ``my_schema.my_function``, the endpoint would be:
 ``http://localhost:8080/v1/functions/my_schema/my_function/...``
 
-``remote-function-server.serde``
-""""""""""""""""""""""""""""""""
+``remote-function-server.serde`` (rest)
+"""""""""""""""""""""""""""""""""""""""
 
 * **Type:** ``string``
 * **Default value:** ``"presto_page"``
@@ -391,7 +391,7 @@ Users can enable collection of worker level metrics by setting the property:
 * **Default value:** ``false``
 
   When true, the default behavior is a no-op. There is a prior setup that must be done before enabling this flag. To enable
-  metrics collection in Prometheus Data Format see `Worker Metrics Collection <https://github.com/prestodb/presto/tree/master/presto-native-execution#worker-metrics-collection>`_.
+  metrics collection in Prometheus Data Format see `Worker Metrics Collection <https://github.com/prestodb/presto/tree/master/presto-native-execution#worker-metrics-collection>`__.
 
   When enabled and Presto C++ workers interact with the S3 filesystem, additional runtime metrics are collected.
   For a detailed list of these metrics, see `S3 FileSystem <https://facebookincubator.github.io/velox/monitoring/metrics.html#s3-filesystem>`_.

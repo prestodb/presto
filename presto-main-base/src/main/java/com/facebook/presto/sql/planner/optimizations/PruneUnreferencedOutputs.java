@@ -117,7 +117,8 @@ public class PruneUnreferencedOutputs
         implements PlanOptimizer
 {
     @Override
-    public PlanOptimizerResult optimize(PlanNode plan, Session session, TypeProvider types, VariableAllocator variableAllocator, PlanNodeIdAllocator idAllocator, WarningCollector warningCollector)
+    public PlanOptimizerResult optimize(PlanNode plan, Session session, TypeProvider types, VariableAllocator variableAllocator,
+                                        PlanNodeIdAllocator idAllocator, WarningCollector warningCollector, boolean forceEnableOptimizer)
     {
         requireNonNull(plan, "plan is null");
 
@@ -553,6 +554,7 @@ public class PruneUnreferencedOutputs
         {
             ImmutableSet.Builder<VariableReferenceExpression> expectedInputs = ImmutableSet.builder();
             expectedInputs.addAll(context.get());
+            node.getInputGroupingExpressions().forEach(expression -> expectedInputs.addAll(VariablesExtractor.extractUnique(expression)));
 
             Set<String> argColumnNames = ImmutableSet.copyOf(node.getArgumentColumns());
             for (VariableReferenceExpression var : node.getSource().getOutputVariables()) {
@@ -563,16 +565,7 @@ public class PruneUnreferencedOutputs
 
             PlanNode source = context.rewrite(node.getSource(), expectedInputs.build());
 
-            return new RPCNode(
-                    node.getSourceLocation(),
-                    node.getId(),
-                    source,
-                    node.getFunctionName(),
-                    node.getArguments(),
-                    node.getArgumentColumns(),
-                    node.getOutputVariable(),
-                    node.getStreamingMode(),
-                    node.getDispatchBatchSize());
+            return node.rewrite(source, node.getArguments(), node.getArgumentColumns(), node.getOutputVariable());
         }
 
         @Override

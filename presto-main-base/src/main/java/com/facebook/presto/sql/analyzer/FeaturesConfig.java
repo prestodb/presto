@@ -254,6 +254,8 @@ public class FeaturesConfig
     private boolean materializedViewPartitionFilteringEnabled = true;
     private boolean queryOptimizationWithMaterializedViewEnabled;
     private boolean materializedViewQueryRewriteCostBasedSelectionEnabled;
+    private boolean materializedViewOnMaterializedViewEnabled;
+    private boolean materializedViewAggregationMergeStrategyValidationEnabled = true;
     private boolean legacyMaterializedViewRefresh = true;
     private boolean allowLegacyMaterializedViewsToggle;
     private boolean materializedViewAllowFullRefreshEnabled;
@@ -337,8 +339,10 @@ public class FeaturesConfig
     private boolean removeCrossJoinWithSingleConstantRow = true;
     private ViewSecurity defaultViewSecurityMode = DEFINER;
     private boolean useHistograms;
+    private boolean disjointStringOrEstimationEnabled = true;
 
     private boolean isInlineProjectionsOnValuesEnabled;
+    private boolean evaluateFilterOnValues;
     private boolean includeValuesNodeInConnectorOptimizer = true;
 
     private boolean eagerPlanValidationEnabled;
@@ -2557,6 +2561,32 @@ public class FeaturesConfig
         return this;
     }
 
+    public boolean isMaterializedViewOnMaterializedViewEnabled()
+    {
+        return materializedViewOnMaterializedViewEnabled;
+    }
+
+    @Config("materialized-view-on-materialized-view-enabled")
+    @ConfigDescription("Allow creating a materialized view from another materialized view in the same catalog when the connector supports it")
+    public FeaturesConfig setMaterializedViewOnMaterializedViewEnabled(boolean value)
+    {
+        this.materializedViewOnMaterializedViewEnabled = value;
+        return this;
+    }
+
+    public boolean isMaterializedViewAggregationMergeStrategyValidationEnabled()
+    {
+        return materializedViewAggregationMergeStrategyValidationEnabled;
+    }
+
+    @Config("materialized-view-aggregation-merge-strategy-validation-enabled")
+    @ConfigDescription("Validate registered aggregate merge strategies when creating a materialized view from another materialized view")
+    public FeaturesConfig setMaterializedViewAggregationMergeStrategyValidationEnabled(boolean value)
+    {
+        this.materializedViewAggregationMergeStrategyValidationEnabled = value;
+        return this;
+    }
+
     public boolean isLegacyMaterializedViews()
     {
         return legacyMaterializedViewRefresh;
@@ -3511,6 +3541,19 @@ public class FeaturesConfig
         return this;
     }
 
+    public boolean isDisjointStringOrEstimationEnabled()
+    {
+        return disjointStringOrEstimationEnabled;
+    }
+
+    @Config("optimizer.disjoint-string-or-estimation-enabled")
+    @ConfigDescription("Estimate an OR whose branches pin a string column to different literals as the sum of its branches")
+    public FeaturesConfig setDisjointStringOrEstimationEnabled(boolean disjointStringOrEstimationEnabled)
+    {
+        this.disjointStringOrEstimationEnabled = disjointStringOrEstimationEnabled;
+        return this;
+    }
+
     public boolean getInlineProjectionsOnValues()
     {
         return isInlineProjectionsOnValuesEnabled;
@@ -3521,6 +3564,19 @@ public class FeaturesConfig
     public FeaturesConfig setInlineProjectionsOnValues(boolean isInlineProjectionsOnValuesEnabled)
     {
         this.isInlineProjectionsOnValuesEnabled = isInlineProjectionsOnValuesEnabled;
+        return this;
+    }
+
+    public boolean isEvaluateFilterOnValues()
+    {
+        return evaluateFilterOnValues;
+    }
+
+    @Config("optimizer.evaluate-filter-on-values")
+    @ConfigDescription("Evaluate deterministic filters on each row of a values input and remove the rows that do not pass")
+    public FeaturesConfig setEvaluateFilterOnValues(boolean evaluateFilterOnValues)
+    {
+        this.evaluateFilterOnValues = evaluateFilterOnValues;
         return this;
     }
 

@@ -18,6 +18,7 @@
 #include "presto_cpp/main/functions/theta_sketch/ThetaSketchRegistration.h"
 #include "velox/common/hyperloglog/HllUtils.h"
 #include "velox/exec/PlanNodeStats.h"
+#include "velox/exec/tests/utils/AssertQueryBuilder.h"
 #include "velox/exec/tests/utils/PlanBuilder.h"
 #include "velox/functions/lib/aggregates/tests/utils/AggregationTestBase.h"
 
@@ -47,7 +48,10 @@ class ThetaSketchAggregationTest : public AggregationTestBase {
     auto expected = makeRowVector({makeFlatVector<std::string>(
         {getExpectedResult<T>(values)}, VARBINARY())});
 
-    testAggregations({vectors}, {}, {"sketch_theta(c0)"}, {expected});
+    AggregationTester(*this)
+        .inputs(vectors)
+        .aggregates({"sketch_theta(c0)"})
+        .assertResults(expected);
   }
 
   template <typename T>
@@ -142,8 +146,11 @@ class ThetaSketchAggregationTest : public AggregationTestBase {
     auto vectors = makeRowVector({keys, values});
     auto expectedResults = getExpectedResultForGroupBy<T>(keys, values);
 
-    testAggregations(
-        {vectors}, {"c0"}, {"sketch_theta(c1)"}, {expectedResults});
+    AggregationTester(*this)
+        .inputs(vectors)
+        .groupBy({"c0"})
+        .aggregates({"sketch_theta(c1)"})
+        .assertResults(expectedResults);
   }
 
   template <typename T>
@@ -273,7 +280,7 @@ TEST_F(ThetaSketchAggregationTest, testSketchThetaEstimate) {
                   .project({"sketch_theta_estimate(a0)"})
                   .planNode();
 
-    return readSingleValue(op);
+    return AssertQueryBuilder(op).copySingleValue();
   };
 
   // Empty sketch
@@ -321,7 +328,7 @@ TEST_F(ThetaSketchAggregationTest, testSketchThetaSummary) {
                   .project({"sketch_theta_summary(a0)"})
                   .planNode();
 
-    return readSingleValue(op);
+    return AssertQueryBuilder(op).copySingleValue();
   };
 
   // Empty sketch

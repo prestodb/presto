@@ -13,6 +13,7 @@
  */
 
 #include "presto_cpp/main/common/Configs.h"
+
 #include <folly/portability/GFlags.h>
 #include <folly/system/HardwareConcurrency.h>
 #include "presto_cpp/main/common/ConfigReader.h"
@@ -35,6 +36,8 @@ namespace fs = std::experimental::filesystem;
 namespace facebook::presto {
 
 namespace {
+
+constexpr int kUcxPortOffset = 3;
 
 // folly::to<> does not generate 'true' and 'false', so we do it ourselves.
 std::string bool2String(bool value) {
@@ -281,6 +284,8 @@ SystemConfig::SystemConfig() {
           NUM_PROP(kTaskRunTimeSliceMicros, 50'000),
           BOOL_PROP(kIncludeNodeInSpillPath, false),
           NUM_PROP(kOldTaskCleanUpMs, 60'000),
+          BOOL_PROP(kTaskSyncTerminateEnabled, false),
+          NUM_PROP(kTaskSyncTerminateTimeoutMs, 3'000),
           BOOL_PROP(kEnableOldTaskCleanUp, true),
           BOOL_PROP(kInternalCommunicationJwtEnabled, false),
           STR_PROP(kInternalCommunicationSharedSecret, ""),
@@ -292,6 +297,7 @@ SystemConfig::SystemConfig() {
           STR_PROP(kCacheVeloxTtlThreshold, "2d"),
           STR_PROP(kCacheVeloxTtlCheckInterval, "1h"),
           BOOL_PROP(kEnableRuntimeMetricsCollection, false),
+          BOOL_PROP(kLegacyTimestampWithTimezone, true),
           BOOL_PROP(kPlanValidatorFailOnNestedLoopJoin, false),
           STR_PROP(kPrestoDefaultNamespacePrefix, "presto.default"),
           STR_PROP(kPoolType, "DEFAULT"),
@@ -327,6 +333,20 @@ SystemConfig* SystemConfig::instance() {
 
 int SystemConfig::httpServerHttpPort() const {
   return requiredProperty<int>(kHttpServerHttpPort);
+}
+
+int SystemConfig::cudfExchangeServerPort() const {
+  // UcxExchangeSource derives a peer's UCX port from the port in its task URL
+  // using the same offset. The worker puts its HTTPS port there when HTTPS is
+  // enabled, and its HTTP port otherwise.
+  const int advertisedPort =
+      httpServerHttpsEnabled() ? httpServerHttpsPort() : httpServerHttpPort();
+  VELOX_USER_CHECK_GT(
+      advertisedPort,
+      0,
+      "The cuDF UCX exchange needs a fixed server port: the UCX listener "
+      "starts before the HTTP server picks one");
+  return advertisedPort + kUcxPortOffset;
 }
 
 bool SystemConfig::httpServerReusePort() const {
@@ -662,6 +682,10 @@ uint32_t SystemConfig::systemMemoryGb() const {
 
 bool SystemConfig::prestoNativeSidecar() const {
   return optionalProperty<bool>(kNativeSidecar).value();
+}
+
+bool SystemConfig::legacyTimestampWithTimezone() const {
+  return optionalProperty<bool>(kLegacyTimestampWithTimezone).value_or(true);
 }
 
 uint32_t SystemConfig::systemMemLimitGb() const {
@@ -1156,6 +1180,14 @@ bool SystemConfig::includeNodeInSpillPath() const {
 
 int32_t SystemConfig::oldTaskCleanUpMs() const {
   return optionalProperty<int32_t>(kOldTaskCleanUpMs).value();
+}
+
+bool SystemConfig::taskSyncTerminateEnabled() const {
+  return optionalProperty<bool>(kTaskSyncTerminateEnabled).value();
+}
+
+uint64_t SystemConfig::taskSyncTerminateTimeoutMs() const {
+  return optionalProperty<uint64_t>(kTaskSyncTerminateTimeoutMs).value();
 }
 
 bool SystemConfig::enableOldTaskCleanUp() const {

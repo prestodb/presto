@@ -41,10 +41,12 @@ import org.apache.hadoop.mapred.JobConf;
 import org.apache.iceberg.MetricsConfig;
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.types.Types;
+import org.apache.parquet.schema.LogicalTypeAnnotation;
 import org.joda.time.DateTimeZone;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.function.Supplier;
@@ -59,6 +61,9 @@ import static com.facebook.presto.hive.metastore.MetastoreUtil.PRESTO_QUERY_ID_N
 import static com.facebook.presto.hive.metastore.MetastoreUtil.PRESTO_VERSION_NAME;
 import static com.facebook.presto.iceberg.IcebergErrorCode.ICEBERG_WRITER_OPEN_ERROR;
 import static com.facebook.presto.iceberg.IcebergErrorCode.ICEBERG_WRITE_VALIDATION_FAILED;
+import static com.facebook.presto.iceberg.IcebergGeospatialUtils.toFileType;
+import static com.facebook.presto.iceberg.IcebergParquetSchemaUtil.convert;
+import static com.facebook.presto.iceberg.IcebergParquetSchemaUtil.geospatialAnnotations;
 import static com.facebook.presto.iceberg.IcebergSessionProperties.getCompressionCodec;
 import static com.facebook.presto.iceberg.IcebergSessionProperties.getOrcOptimizedWriterMaxDictionaryMemory;
 import static com.facebook.presto.iceberg.IcebergSessionProperties.getOrcOptimizedWriterMaxStripeRows;
@@ -70,6 +75,8 @@ import static com.facebook.presto.iceberg.IcebergSessionProperties.getParquetWri
 import static com.facebook.presto.iceberg.IcebergSessionProperties.getParquetWriterVersion;
 import static com.facebook.presto.iceberg.TypeConverter.toOrcType;
 import static com.facebook.presto.iceberg.TypeConverter.toPrestoType;
+import static com.facebook.presto.iceberg.UnknownUtils.isUnknownType;
+import static com.facebook.presto.iceberg.UnknownUtils.validateWritable;
 import static com.facebook.presto.iceberg.util.PrimitiveTypeMapBuilder.makeTypeMap;
 import static com.facebook.presto.orc.NoOpOrcWriterStats.NOOP_WRITER_STATS;
 import static com.facebook.presto.orc.OrcEncoding.ORC;
@@ -77,7 +84,6 @@ import static com.facebook.presto.spi.StandardErrorCode.NOT_SUPPORTED;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static java.time.ZoneOffset.UTC;
 import static java.util.Objects.requireNonNull;
-import static org.apache.iceberg.parquet.ParquetSchemaUtil.convert;
 
 public class IcebergFileWriterFactory
 {
@@ -118,12 +124,14 @@ public class IcebergFileWriterFactory
             FileFormat fileFormat,
             MetricsConfig metricsConfig)
     {
+        Schema dataFileSchema = validateWritable(icebergSchema);
+
         switch (fileFormat) {
             case PARQUET:
-                return createParquetWriter(outputPath, icebergSchema, jobConf, session, hdfsContext, metricsConfig);
+                return createParquetWriter(outputPath, icebergSchema, dataFileSchema, jobConf, session, hdfsContext, metricsConfig);
             case ORC:
             case DWRF:
-                return createOrcWriter(outputPath, icebergSchema, jobConf, session);
+                return createOrcWriter(outputPath, icebergSchema, dataFileSchema, jobConf, session);
         }
         throw new PrestoException(NOT_SUPPORTED, "File format not supported for Iceberg: " + fileFormat);
     }
@@ -131,17 +139,23 @@ public class IcebergFileWriterFactory
     private IcebergFileWriter createParquetWriter(
             Path outputPath,
             Schema icebergSchema,
+            Schema dataFileSchema,
             JobConf jobConf,
             ConnectorSession session,
             HdfsContext hdfsContext,
             MetricsConfig metricsConfig)
     {
-        List<String> fileColumnNames = icebergSchema.columns().stream()
+        List<String> fileColumnNames = dataFileSchema.columns().stream()
                 .map(Types.NestedField::name)
                 .collect(toImmutableList());
-        List<Type> fileColumnTypes = icebergSchema.columns().stream()
+        // dataFileSchema excludes UNKNOWN columns (never written to Parquet files).
+        // Geospatial columns reach the writer as well-known binary, so the writer is given
+        // VARBINARY while the Parquet schema keeps the geospatial logical annotation.
+        List<Type> fileColumnTypes = dataFileSchema.columns().stream()
                 .map(column -> toPrestoType(column.type(), typeManager))
+                .map(type -> toFileType(type, typeManager))
                 .collect(toImmutableList());
+        Map<Integer, LogicalTypeAnnotation> geospatialAnnotations = geospatialAnnotations(icebergSchema);
 
         try {
             FileSystem fileSystem = hdfsEnvironment.getFileSystem(session.getUser(), outputPath, jobConf);
@@ -162,17 +176,18 @@ public class IcebergFileWriterFactory
                     rollbackAction,
                     fileColumnNames,
                     fileColumnTypes,
-                    convert(icebergSchema, "table"),
+                    convert(dataFileSchema, "table", geospatialAnnotations),
                     makeTypeMap(fileColumnTypes, fileColumnNames),
                     parquetWriterOptions,
-                    IntStream.range(0, fileColumnNames.size()).toArray(),
+                    fileInputColumnIndexes(icebergSchema),
                     getCompressionCodec(session).getParquetCompressionCodec(),
                     outputPath,
                     hdfsEnvironment,
                     hdfsContext,
                     metricsConfig,
                     writerTimezone,
-                    nodeVersion.toString());
+                    nodeVersion.toString(),
+                    geospatialAnnotations.keySet());
         }
         catch (IOException e) {
             throw new PrestoException(ICEBERG_WRITER_OPEN_ERROR, "Error creating Parquet file", e);
@@ -182,6 +197,7 @@ public class IcebergFileWriterFactory
     private IcebergFileWriter createOrcWriter(
             Path outputPath,
             Schema icebergSchema,
+            Schema dataFileSchema,
             JobConf jobConf,
             ConnectorSession session)
     {
@@ -193,7 +209,7 @@ public class IcebergFileWriterFactory
                 return null;
             };
 
-            List<Types.NestedField> columnFields = icebergSchema.columns();
+            List<Types.NestedField> columnFields = dataFileSchema.columns();
             List<String> fileColumnNames = columnFields.stream()
                     .map(Types.NestedField::name)
                     .collect(toImmutableList());
@@ -223,13 +239,13 @@ public class IcebergFileWriterFactory
             }
 
             return new IcebergOrcFileWriter(
-                    icebergSchema,
+                    dataFileSchema,
                     orcDataSink,
                     rollbackAction,
                     ORC,
                     fileColumnNames,
                     fileColumnTypes,
-                    toOrcType(icebergSchema),
+                    toOrcType(dataFileSchema),
                     getCompressionCodec(session).getOrcCompressionKind(),
                     orcFileWriterConfig
                             .toOrcWriterOptionsBuilder()
@@ -241,7 +257,7 @@ public class IcebergFileWriterFactory
                             .withDictionaryMaxMemory(getOrcOptimizedWriterMaxDictionaryMemory(session))
                             .withMaxStringStatisticsLimit(getOrcStringStatisticsLimit(session))
                             .build(),
-                    IntStream.range(0, fileColumnNames.size()).toArray(),
+                    fileInputColumnIndexes(icebergSchema),
                     ImmutableMap.<String, String>builder()
                             .put(PRESTO_VERSION_NAME, nodeVersion.toString())
                             .put(PRESTO_QUERY_ID_NAME, session.getQueryId())
@@ -256,5 +272,17 @@ public class IcebergFileWriterFactory
         catch (IOException e) {
             throw new PrestoException(ICEBERG_WRITER_OPEN_ERROR, "Error creating ORC file", e);
         }
+    }
+
+    /**
+     * The input channel each file column is written from. Channels of columns that are not stored in
+     * the data file are left out, so that the writers do not read them.
+     */
+    private static int[] fileInputColumnIndexes(Schema icebergSchema)
+    {
+        List<Types.NestedField> columns = icebergSchema.columns();
+        return IntStream.range(0, columns.size())
+                .filter(channel -> !isUnknownType(columns.get(channel).type()))
+                .toArray();
     }
 }

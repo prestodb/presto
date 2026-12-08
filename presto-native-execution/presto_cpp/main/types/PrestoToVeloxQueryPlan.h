@@ -13,24 +13,84 @@
  */
 #pragma once
 
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
-#include "presto_cpp/main/operators/ShuffleInterface.h"
 #include "presto_cpp/main/types/PrestoTaskId.h"
 #include "presto_cpp/main/types/PrestoToVeloxExpr.h"
 #include "presto_cpp/main/types/TypeParser.h"
 #include "presto_cpp/presto_protocol/core/presto_protocol_core.h"
+#include "velox/common/base/Exceptions.h"
+#include "velox/common/rpc/RPCTypes.h"
 #include "velox/core/Expressions.h"
 #include "velox/core/PlanFragment.h"
 #include "velox/core/PlanNode.h"
+#include "velox/core/QueryCtx.h"
+#include "velox/type/Type.h"
 #include "velox/type/Variant.h"
 
 namespace facebook::presto {
+
+namespace detail {
+
+template <typename RpcNode = velox::core::RPCNode>
+inline constexpr bool kSupportsRpcExecutionPhases = std::is_constructible_v<
+    RpcNode,
+    const velox::core::PlanNodeId&,
+    velox::core::PlanNodePtr,
+    velox::core::CallTypedExprPtr,
+    std::string,
+    velox::RowTypePtr,
+    velox::rpc::RPCStreamingMode,
+    int32_t,
+    std::string>;
+
+// Keep constructor selection dependent on RpcNode so older Velox headers need
+// not compile a constructor accepting execution phases.
+template <typename RpcNode = velox::core::RPCNode>
+std::shared_ptr<RpcNode> makeRpcPlanNode(
+    const velox::core::PlanNodeId& planNodeId,
+    velox::core::PlanNodePtr source,
+    velox::core::CallTypedExprPtr call,
+    std::string outputColumn,
+    velox::RowTypePtr outputType,
+    velox::rpc::RPCStreamingMode streamingMode,
+    int32_t dispatchBatchSize,
+    std::string executionPhase) {
+  if constexpr (kSupportsRpcExecutionPhases<RpcNode>) {
+    return std::make_shared<RpcNode>(
+        planNodeId,
+        std::move(source),
+        std::move(call),
+        std::move(outputColumn),
+        std::move(outputType),
+        streamingMode,
+        dispatchBatchSize,
+        std::move(executionPhase));
+  } else {
+    VELOX_USER_CHECK(
+        executionPhase == "INLINE",
+        "RPC execution phase is unsupported by this Velox version; "
+        "upgrade Velox to support deferred RPC execution phases: {}",
+        executionPhase);
+    return std::make_shared<RpcNode>(
+        planNodeId,
+        std::move(source),
+        std::move(call),
+        std::move(outputColumn),
+        std::move(outputType),
+        streamingMode,
+        dispatchBatchSize);
+  }
+}
+
+} // namespace detail
 
 class VeloxQueryPlanConverterBase {
  public:
@@ -280,6 +340,23 @@ class VeloxQueryPlanConverterBase {
       std::vector<velox::core::AggregationNode::Aggregate>& aggregates,
       std::vector<std::string>& aggregateNames);
 
+  /// Resolves the coordinator's per-edge transport annotation onto the Velox
+  /// transport id the plan node will name. A missing annotation and HTTP both
+  /// mean the built-in in-memory transport. ANY means "this edge MAY use the
+  /// fastest transport this worker registered" -- not "use UCX" -- because the
+  /// coordinator sets it for every worker-to-worker edge without knowing what
+  /// any particular worker supports, so the decision is made here, from the
+  /// native_cudf_exchange_enabled session property and what this worker has
+  /// registered:
+  ///
+  ///   property unset  -> UCX where the transport is registered, in-memory
+  ///                      elsewhere (the property's documented default)
+  ///   property false  -> in-memory, whatever is registered
+  ///   property true   -> UCX, or a user error naming the property where the
+  ///                      transport is not registered
+  virtual std::string toVeloxTransportType(
+      const std::shared_ptr<protocol::TransportType>& transportType) const;
+
   velox::memory::MemoryPool* const pool_;
   velox::core::QueryCtx* const queryCtx_;
   VeloxExprConverter exprConverter_;
@@ -331,6 +408,14 @@ class VeloxBatchQueryPlanConverter : public VeloxQueryPlanConverterBase {
       const protocol::TaskId& taskId) override;
 
   velox::connector::CommitStrategy getCommitStrategy() const override;
+
+  /// Batch exchanges go through the shuffle interface or storage, never a
+  /// worker-to-worker transport, so every edge stays in-memory.
+  std::string toVeloxTransportType(
+      const std::shared_ptr<protocol::TransportType>& /*transportType*/)
+      const override {
+    return std::string{velox::core::TransportKind::kInMemory};
+  }
 
  private:
   const std::string shuffleName_;

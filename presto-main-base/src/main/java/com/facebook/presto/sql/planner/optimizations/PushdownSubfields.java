@@ -125,7 +125,6 @@ public class PushdownSubfields
 {
     private final Metadata metadata;
     private final ExpressionOptimizerProvider expressionOptimizerProvider;
-    private boolean isEnabledForTesting;
 
     public PushdownSubfields(Metadata metadata, ExpressionOptimizerProvider expressionOptimizerProvider)
     {
@@ -134,25 +133,20 @@ public class PushdownSubfields
     }
 
     @Override
-    public void setEnabledForTesting(boolean isSet)
+    public boolean isEnabled(Session session, boolean forceEnableOptimizer)
     {
-        isEnabledForTesting = isSet;
+        return forceEnableOptimizer || isPushdownSubfieldsEnabled(session);
     }
 
     @Override
-    public boolean isEnabled(Session session)
-    {
-        return isEnabledForTesting || isPushdownSubfieldsEnabled(session);
-    }
-
-    @Override
-    public PlanOptimizerResult optimize(PlanNode plan, Session session, TypeProvider types, VariableAllocator variableAllocator, PlanNodeIdAllocator idAllocator, WarningCollector warningCollector)
+    public PlanOptimizerResult optimize(PlanNode plan, Session session, TypeProvider types, VariableAllocator variableAllocator,
+                                        PlanNodeIdAllocator idAllocator, WarningCollector warningCollector, boolean forceEnableOptimizer)
     {
         requireNonNull(plan, "plan is null");
         requireNonNull(session, "session is null");
         requireNonNull(types, "types is null");
 
-        if (!isEnabled(session)) {
+        if (!isEnabled(session, forceEnableOptimizer)) {
             return PlanOptimizerResult.optimizerResult(plan, false);
         }
 
@@ -557,6 +551,7 @@ public class PushdownSubfields
         public PlanNode visitRPC(RPCNode node, RewriteContext<Context> context)
         {
             context.get().variables.add(node.getOutputVariable());
+            node.getInputGroupingExpressions().forEach(expression -> expression.accept(subfieldExtractor, context.get()));
             Set<String> argColumnNames = ImmutableSet.copyOf(node.getArgumentColumns());
             for (VariableReferenceExpression var : node.getSource().getOutputVariables()) {
                 if (argColumnNames.contains(var.getName())) {

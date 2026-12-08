@@ -68,11 +68,13 @@ public class TestPrestoSparkConfig
                 .setExecutorAllocationStrategyEnabled(false)
                 .setHashPartitionCountAllocationStrategyEnabled(false)
                 .setNativeExecutionBroadcastBasePath(null)
+                .setNativeExecutionCompressTaskUpdateEnabled(false)
                 .setNativeTerminateWithCoreWhenUnresponsiveEnabled(false)
                 .setNativeTerminateWithCoreTimeout(new Duration(5, MINUTES))
                 .setDynamicPrestoMemoryPoolTuningEnabled(false)
                 .setDynamicPrestoMemoryPoolTuningFraction(0.7)
-                .setAttemptNumberToApplyDynamicMemoryPoolTuning(1));
+                .setAttemptNumberToApplyDynamicMemoryPoolTuning(1)
+                .setDeferNativeExecutorTempStorage(false));
     }
 
     @Test
@@ -113,11 +115,13 @@ public class TestPrestoSparkConfig
                 .put("spark.executor-allocation-strategy-enabled", "true")
                 .put("spark.hash-partition-count-allocation-strategy-enabled", "true")
                 .put("native-execution-broadcast-base-path", "/tmp/broadcast_path")
+                .put("native-execution-compress-task-update-enabled", "true")
                 .put("native-terminate-with-core-when-unresponsive-enabled", "true")
                 .put("native-terminate-with-core-timeout", "1m")
                 .put("spark.dynamic-presto-memory-pool-tuning-enabled", "true")
                 .put("spark.dynamic-presto-memory-pool-tuning-fraction", "0.8")
                 .put("spark.attempt-number-to-apply-dynamic-memory-pool-tuning", "0")
+                .put("spark.defer-native-executor-temp-storage", "true")
                 .build();
         PrestoSparkConfig expected = new PrestoSparkConfig()
                 .setSparkPartitionCountAutoTuneEnabled(false)
@@ -154,11 +158,13 @@ public class TestPrestoSparkConfig
                 .setHashPartitionCountAllocationStrategyEnabled(true)
                 .setExecutorAllocationStrategyEnabled(true)
                 .setNativeExecutionBroadcastBasePath("/tmp/broadcast_path")
+                .setNativeExecutionCompressTaskUpdateEnabled(true)
                 .setNativeTerminateWithCoreWhenUnresponsiveEnabled(true)
                 .setNativeTerminateWithCoreTimeout(new Duration(1, MINUTES))
                 .setDynamicPrestoMemoryPoolTuningEnabled(true)
                 .setDynamicPrestoMemoryPoolTuningFraction(0.8)
-                .setAttemptNumberToApplyDynamicMemoryPoolTuning(0);
+                .setAttemptNumberToApplyDynamicMemoryPoolTuning(0)
+                .setDeferNativeExecutorTempStorage(true);
         assertFullMapping(properties, expected);
     }
 }

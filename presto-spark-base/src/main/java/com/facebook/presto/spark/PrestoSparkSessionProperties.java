@@ -16,6 +16,8 @@ package com.facebook.presto.spark;
 import com.facebook.airlift.units.DataSize;
 import com.facebook.airlift.units.Duration;
 import com.facebook.presto.Session;
+import com.facebook.presto.execution.TaskManagerConfig;
+import com.facebook.presto.spi.PrestoException;
 import com.facebook.presto.spi.session.PropertyMetadata;
 import com.google.common.base.Splitter;
 import com.google.common.collect.ImmutableList;
@@ -27,6 +29,7 @@ import java.util.Map;
 import static com.facebook.presto.common.type.VarcharType.VARCHAR;
 import static com.facebook.presto.spark.SparkErrorCode.SPARK_EXECUTOR_OOM;
 import static com.facebook.presto.spi.StandardErrorCode.EXCEEDED_LOCAL_MEMORY_LIMIT;
+import static com.facebook.presto.spi.StandardErrorCode.INVALID_SESSION_PROPERTY;
 import static com.facebook.presto.spi.session.PropertyMetadata.booleanProperty;
 import static com.facebook.presto.spi.session.PropertyMetadata.dataSizeProperty;
 import static com.facebook.presto.spi.session.PropertyMetadata.doubleProperty;
@@ -34,11 +37,16 @@ import static com.facebook.presto.spi.session.PropertyMetadata.durationProperty;
 import static com.facebook.presto.spi.session.PropertyMetadata.integerProperty;
 import static com.facebook.presto.spi.session.PropertyMetadata.stringProperty;
 import static com.google.common.base.Strings.nullToEmpty;
+import static java.lang.String.format;
 import static java.util.Collections.emptyList;
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
+import static java.util.concurrent.TimeUnit.SECONDS;
 
 public class PrestoSparkSessionProperties
 {
     private static final Splitter.MapSplitter MAP_SPLITTER = Splitter.on(',').trimResults().omitEmptyStrings().withKeyValueSeparator('=');
+    private static final Duration MIN_NATIVE_EXECUTION_TASK_INFO_UPDATE_INTERVAL = new Duration(50, MILLISECONDS);
+    private static final Duration MAX_NATIVE_EXECUTION_TASK_INFO_UPDATE_INTERVAL = new Duration(10, SECONDS);
 
     public static final String SPARK_PARTITION_COUNT_AUTO_TUNE_ENABLED = "spark_partition_count_auto_tune_enabled";
     public static final String MIN_SPARK_INPUT_PARTITION_COUNT_FOR_AUTO_TUNE = "min_spark_input_partition_count_for_auto_tune";
@@ -74,8 +82,10 @@ public class PrestoSparkSessionProperties
     public static final String SPARK_ADAPTIVE_QUERY_EXECUTION_ENABLED = "spark_adaptive_query_execution_enabled";
     public static final String ADAPTIVE_JOIN_SIDE_SWITCHING_ENABLED = "adaptive_join_side_switching_enabled";
     public static final String NATIVE_EXECUTION_BROADCAST_BASE_PATH = "native_execution_broadcast_base_path";
+    public static final String NATIVE_EXECUTION_COMPRESS_TASK_UPDATE_ENABLED = "native_execution_compress_task_update_enabled";
     public static final String NATIVE_TERMINATE_WITH_CORE_WHEN_UNRESPONSIVE_ENABLED = "native_terminate_with_core_when_unresponsive_enabled";
     public static final String NATIVE_TERMINATE_WITH_CORE_TIMEOUT = "native_terminate_with_core_timeout";
+    public static final String NATIVE_EXECUTION_TASK_INFO_UPDATE_INTERVAL = "native_execution_task_info_update_interval";
     public static final String DYNAMIC_PRESTO_MEMORY_POOL_TUNING_ENABLED = "dynamic_presto_memory_pool_tuning_enabled";
     public static final String DYNAMIC_PRESTO_MEMORY_POOL_TUNING_FRACTION = "dynamic_presto_memory_pool_tuning_fraction";
     public static final String ATTEMPT_NUMBER_TO_APPLY_DYNAMIC_MEMORY_POOL_TUNING = "attempt_number_to_apply_dynamic_memory_pool_tuning";
@@ -85,11 +95,11 @@ public class PrestoSparkSessionProperties
 
     public PrestoSparkSessionProperties()
     {
-        this(new PrestoSparkConfig());
+        this(new PrestoSparkConfig(), new TaskManagerConfig());
     }
 
     @Inject
-    public PrestoSparkSessionProperties(PrestoSparkConfig prestoSparkConfig)
+    public PrestoSparkSessionProperties(PrestoSparkConfig prestoSparkConfig, TaskManagerConfig taskManagerConfig)
     {
         executionStrategyValidator = new ExecutionStrategyValidator();
         sessionProperties = ImmutableList.of(
@@ -225,7 +235,8 @@ public class PrestoSparkSessionProperties
                         false),
                 integerProperty(
                         SPARK_MAX_TASK_INFOS_IN_QUERY_COMPLETED_EVENT,
-                        "Maximum number of task infos to deserialize and retain when assembling the query completed event; bounds driver memory on queries with very large task counts",
+                        "Maximum executor task infos to deserialize and retain for completed-event statistics and completion validation; bounds driver memory. " +
+                                "Exceeding this limit drops all executor task statistics and skips completion validation; driver task infos are retained",
                         prestoSparkConfig.getMaxTaskInfosInQueryCompletedEvent(),
                         false),
                 dataSizeProperty(
@@ -284,6 +295,11 @@ public class PrestoSparkSessionProperties
                         prestoSparkConfig.getNativeExecutionBroadcastBasePath(),
                         false),
                 booleanProperty(
+                        NATIVE_EXECUTION_COMPRESS_TASK_UPDATE_ENABLED,
+                        "Zstd-compress the task update request sent to the native worker",
+                        prestoSparkConfig.isNativeExecutionCompressTaskUpdateEnabled(),
+                        false),
+                booleanProperty(
                         NATIVE_TERMINATE_WITH_CORE_WHEN_UNRESPONSIVE_ENABLED,
                         "Terminate native execution process with core when it becomes unresponsive",
                         prestoSparkConfig.isNativeTerminateWithCoreWhenUnresponsiveEnabled(),
@@ -293,6 +309,15 @@ public class PrestoSparkSessionProperties
                         "Timeout for native execution process termination with core. The process is forcefully killed on timeout",
                         prestoSparkConfig.getNativeTerminateWithCoreTimeout(),
                         false),
+                new PropertyMetadata<>(
+                        NATIVE_EXECUTION_TASK_INFO_UPDATE_INTERVAL,
+                        "Interval between task info fetches from the native worker, from 50ms to 10s. Defaults to task.info-update-interval. A finished native task is observed at the next fetch",
+                        VARCHAR,
+                        Duration.class,
+                        taskManagerConfig.getInfoUpdateInterval(),
+                        false,
+                        value -> validateNativeExecutionTaskInfoUpdateInterval(Duration.valueOf((String) value)),
+                        Duration::toString),
                 booleanProperty(
                         DYNAMIC_PRESTO_MEMORY_POOL_TUNING_ENABLED,
                         "Dynamic tuning for Presto memory pool enabled",
@@ -485,6 +510,11 @@ public class PrestoSparkSessionProperties
         return session.getSystemProperty(NATIVE_EXECUTION_BROADCAST_BASE_PATH, String.class);
     }
 
+    public static boolean isNativeExecutionCompressTaskUpdateEnabled(Session session)
+    {
+        return session.getSystemProperty(NATIVE_EXECUTION_COMPRESS_TASK_UPDATE_ENABLED, Boolean.class);
+    }
+
     public static boolean isNativeTerminateWithCoreWhenUnresponsiveEnabled(Session session)
     {
         return session.getSystemProperty(NATIVE_TERMINATE_WITH_CORE_WHEN_UNRESPONSIVE_ENABLED, Boolean.class);
@@ -493,6 +523,21 @@ public class PrestoSparkSessionProperties
     public static Duration getNativeTerminateWithCoreTimeout(Session session)
     {
         return session.getSystemProperty(NATIVE_TERMINATE_WITH_CORE_TIMEOUT, Duration.class);
+    }
+
+    private static Duration validateNativeExecutionTaskInfoUpdateInterval(Duration interval)
+    {
+        if (interval.compareTo(MIN_NATIVE_EXECUTION_TASK_INFO_UPDATE_INTERVAL) < 0 || interval.compareTo(MAX_NATIVE_EXECUTION_TASK_INFO_UPDATE_INTERVAL) > 0) {
+            throw new PrestoException(
+                    INVALID_SESSION_PROPERTY,
+                    format("%s must be between %s and %s: %s", NATIVE_EXECUTION_TASK_INFO_UPDATE_INTERVAL, MIN_NATIVE_EXECUTION_TASK_INFO_UPDATE_INTERVAL, MAX_NATIVE_EXECUTION_TASK_INFO_UPDATE_INTERVAL, interval));
+        }
+        return interval;
+    }
+
+    public static Duration getNativeExecutionTaskInfoUpdateInterval(Session session)
+    {
+        return session.getSystemProperty(NATIVE_EXECUTION_TASK_INFO_UPDATE_INTERVAL, Duration.class);
     }
 
     public static boolean isDynamicPrestoMemoryPoolTuningEnabled(Session session)

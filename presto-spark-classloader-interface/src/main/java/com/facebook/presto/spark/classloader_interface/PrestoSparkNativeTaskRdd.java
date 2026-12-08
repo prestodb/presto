@@ -67,12 +67,24 @@ import static java.util.Objects.requireNonNull;
 public class PrestoSparkNativeTaskRdd<T extends PrestoSparkTaskOutput>
         extends PrestoSparkTaskRdd<T>
 {
+    private final boolean indeterminateOutput;
+
     public static <T extends PrestoSparkTaskOutput> PrestoSparkNativeTaskRdd<T> create(
             SparkContext context,
             Optional<PrestoSparkTaskSourceRdd> taskSourceRdd,
             // fragmentId -> RDD
             Map<String, RDD<Tuple2<MutablePartitionId, PrestoSparkMutableRow>>> shuffleInputRddMap,
             PrestoSparkTaskProcessor<T> taskProcessor)
+    {
+        return create(context, taskSourceRdd, shuffleInputRddMap, taskProcessor, false);
+    }
+
+    public static <T extends PrestoSparkTaskOutput> PrestoSparkNativeTaskRdd<T> create(
+            SparkContext context,
+            Optional<PrestoSparkTaskSourceRdd> taskSourceRdd,
+            Map<String, RDD<Tuple2<MutablePartitionId, PrestoSparkMutableRow>>> shuffleInputRddMap,
+            PrestoSparkTaskProcessor<T> taskProcessor,
+            boolean outputIndeterminate)
     {
         requireNonNull(context, "context is null");
         requireNonNull(taskSourceRdd, "taskSourceRdd is null");
@@ -84,12 +96,14 @@ public class PrestoSparkNativeTaskRdd<T extends PrestoSparkTaskOutput>
             shuffleInputFragmentIds.add(entry.getKey());
             shuffleInputRdds.add(entry.getValue());
         }
-        return new PrestoSparkNativeTaskRdd<>(context, taskSourceRdd, shuffleInputFragmentIds.build(), shuffleInputRdds.build(), taskProcessor);
+        return new PrestoSparkNativeTaskRdd<>(context, taskSourceRdd, shuffleInputFragmentIds.build(), shuffleInputRdds.build(), taskProcessor, outputIndeterminate);
     }
 
     @Override
     public Iterator<Tuple2<MutablePartitionId, T>> compute(Partition split, TaskContext context)
     {
+        checkState(!indeterminateOutput || !isTaskRetry(context),
+                "Cannot safely retry a native task with indeterminate output");
         PrestoSparkTaskSourceRdd taskSourceRdd = getTaskSourceRdd();
         List<Partition> partitions = seqAsJavaList(((ZippedPartitionsPartition) split).partitions());
         int expectedPartitionsSize = (taskSourceRdd != null ? 1 : 0) + getShuffleInputRdds().size();
@@ -115,9 +129,11 @@ public class PrestoSparkNativeTaskRdd<T extends PrestoSparkTaskOutput>
             Optional<PrestoSparkTaskSourceRdd> taskSourceRdd,
             List<String> shuffleInputFragmentIds,
             List<RDD<Tuple2<MutablePartitionId, PrestoSparkMutableRow>>> shuffleInputRdds,
-            PrestoSparkTaskProcessor<T> taskProcessor)
+            PrestoSparkTaskProcessor<T> taskProcessor,
+            boolean outputIndeterminate)
     {
-        super(context, taskSourceRdd, shuffleInputFragmentIds, shuffleInputRdds, taskProcessor);
+        super(context, taskSourceRdd, shuffleInputFragmentIds, shuffleInputRdds, taskProcessor, outputIndeterminate);
+        this.indeterminateOutput = isOutputIndeterminate();
     }
 
     private Map<String, PrestoSparkShuffleReadDescriptor> getShuffleReadDescriptors(List<Partition> partitions)

@@ -15,6 +15,10 @@
 
 #include "presto_cpp/main/properties/session/SessionPropertiesProvider.h"
 
+namespace facebook::velox::core {
+class QueryCtx;
+} // namespace facebook::velox::core
+
 namespace facebook::presto {
 
 /// Defines all system session properties supported by native worker to ensure
@@ -22,6 +26,39 @@ namespace facebook::presto {
 /// session properties. Also maps the native session properties to velox.
 class SessionProperties : public SessionPropertiesProvider {
  public:
+  /// Whether this query's worker-to-worker exchanges may use the cuDF UCX
+  /// transport. Unset means the worker decides, which is what
+  /// isCudfExchangeAvailable() answers; false always uses the in-memory
+  /// transport; true on a worker that has no UCX transport registered fails the
+  /// query rather than silently using the in-memory transport.
+  static constexpr const char* kCudfExchangeEnabled =
+      "native_cudf_exchange_enabled";
+
+  /// Velox query-config key kCudfExchangeEnabled maps to. Deliberately NOT
+  /// cuDF's own "cudf.exchange": that one is a worker-level switch read once at
+  /// registerCudf() to decide whether the UCX transports are registered at all,
+  /// whereas this is a per-query choice evaluated for each exchange edge.
+  static constexpr const char* kCudfExchangeEnabledConfig =
+      "cudf.exchange_enabled";
+
+  /// True when this worker can build both ends of a UCX exchange edge, that is
+  /// when the cuDF UCX transport is registered in the exchange (receive) and
+  /// the output (send) transport registry. registerCudf() registers it at
+  /// startup when 'cudf.exchange' is enabled and the worker was built with the
+  /// UCX exchange, so this one question covers both configuration and build.
+  ///
+  /// Pass the query's QueryCtx to honor its per-query transport registries, the
+  /// way exec::Task resolves a transport; null consults only the global
+  /// registries.
+  static bool isCudfExchangeAvailable(
+      const velox::core::QueryCtx* queryCtx = nullptr);
+
+  /// Maximum time without task progress in Presto-on-Spark, in milliseconds.
+  /// Zero disables the timeout. Defaults to the worker's
+  /// driver.cancel-tasks-with-stuck-operators-threshold-ms config.
+  static constexpr const char* kTaskNoProgressTimeoutMs =
+      "native_task_no_progress_timeout_ms";
+
   /// Enable simplified path in expression evaluation.
   static constexpr const char* kExprEvalSimplified =
       "native_simplified_expression_evaluation_enabled";
@@ -48,6 +85,16 @@ class SessionProperties : public SessionPropertiesProvider {
   static constexpr const char* kMaxExtendedPartialAggregationMemory =
       "native_max_extended_partial_aggregation_memory";
 
+  /// Number of input rows to receive before starting to check whether to
+  /// abandon partial aggregation.
+  static constexpr const char* kAbandonPartialAggregationMinRows =
+      "native_abandon_partial_aggregation_min_rows";
+
+  /// Abandons partial aggregation if number of groups equals or exceeds this
+  /// percentage of the number of input rows.
+  static constexpr const char* kAbandonPartialAggregationMinPct =
+      "native_abandon_partial_aggregation_min_pct";
+
   /// Enable join spilling on native engine.
   static constexpr const char* kJoinSpillEnabled = "native_join_spill_enabled";
 
@@ -59,12 +106,17 @@ class SessionProperties : public SessionPropertiesProvider {
 
   static constexpr const char* kMaxSpillBytes = "native_max_spill_bytes";
 
+  /// Maximum size in bytes of the Bloom filter that a hash join builds from its
+  /// build-side keys and pushes down to the probe-side table scan. 0 disables
+  /// the push-down.
+  static constexpr const char* kHashProbeBloomFilterPushdownMaxSize =
+      "native_hash_probe_bloom_filter_pushdown_max_size";
+
   /// Enable the adaptive per-tier RPC rate limiter on the native worker.
   static constexpr const char* kRpcRateLimiterAdaptiveEnabled =
       "native_rpc_ratelimiter_adaptive_enabled";
 
-  /// Minimum value the adaptive RPC rate limiter's per-tier max-pending cap may
-  /// shrink to under sustained overload.
+  /// Integral adaptive-floor override. Zero delegates to backend policy.
   static constexpr const char* kRpcRateLimiterMinLimit =
       "native_rpc_ratelimiter_min_limit";
 
@@ -73,13 +125,30 @@ class SessionProperties : public SessionPropertiesProvider {
   static constexpr const char* kRpcRateLimiterDecreaseFactor =
       "native_rpc_ratelimiter_decrease_factor";
 
-  /// Ceiling for the per-tier RPC rate-limiter max-pending cap.
+  /// Legacy ceiling for the per-tier RPC rate limiter.
   static constexpr const char* kRpcRateLimiterMaxLimit =
       "native_rpc_ratelimiter_max_limit";
+
+  /// Whether native_rpc_ratelimiter_max_limit can only lower a function's
+  /// ceiling instead of replacing it.
+  static constexpr const char* kRpcRateLimiterTightenLimit =
+      "native_rpc_ratelimiter_tighten_limit";
+
+  /// Versioned hard ceiling. Minus one preserves legacy semantics.
+  static constexpr const char* kRpcRateLimiterHardLimit =
+      "native_rpc_ratelimiter_hard_limit";
 
   /// Ceiling for the per-driver RPC congestion window (0 = per-mode default).
   static constexpr const char* kRpcCongestionMaxWindow =
       "native_rpc_congestion_max_window";
+
+  /// Initial per-driver BATCH RPC congestion window (0 = default of 2).
+  static constexpr const char* kRpcCongestionBatchStartWindow =
+      "native_rpc_congestion_batch_start_window";
+
+  /// Cap for BATCH window growth on clean no-latency completions (0 = off).
+  static constexpr const char* kRpcCongestionAsyncGrowthMaxWindow =
+      "native_rpc_congestion_async_growth_max_window";
 
   /// Enable row number spilling on native engine.
   static constexpr const char* kRowNumberSpillEnabled =
@@ -219,6 +288,11 @@ class SessionProperties : public SessionPropertiesProvider {
 
   /// Enable timezone-less timestamp conversions.
   static constexpr const char* kLegacyTimestamp = "legacy_timestamp";
+
+  /// Render TIMESTAMP WITH TIME ZONE values in each value's embedded time zone
+  /// instead of the session time zone.
+  static constexpr const char* kLegacyTimestampWithTimezone =
+      "legacy_timestamp_with_timezone";
 
   /// Specifies the cpu time slice limit in ms that a driver thread
   /// can continuously run without yielding.
@@ -415,6 +489,11 @@ class SessionProperties : public SessionPropertiesProvider {
   /// before resorting to spilling. Disabled by default.
   static constexpr const char* kAggregationMemoryCompactionReclaimEnabled =
       "native_aggregation_memory_compaction_reclaim_enabled";
+
+  /// If true, the broadcast writer serializes a file descriptor per file so
+  /// readers open without a metadata lookup. False falls back to path opens.
+  static constexpr const char* kBroadcastFileDescriptorEnabled =
+      "native_broadcast_file_descriptor_enabled";
 
   static SessionProperties* instance();
 

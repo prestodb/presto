@@ -57,6 +57,7 @@ class SortedFileInputStream final : public velox::common::FileInputStream,
 
   bool next() {
     if (atEnd()) {
+      hasCurrentRow_ = false;
       currentKey_.clear();
       currentValue_.clear();
       return false;
@@ -67,6 +68,7 @@ class SortedFileInputStream final : public velox::common::FileInputStream,
     // TODO: Optimize with zero-copy approach when data is contiguous in buffer.
     readString(currentKey_, keySize);
     readString(currentValue_, valueSize);
+    hasCurrentRow_ = true;
     return true;
   }
 
@@ -79,7 +81,7 @@ class SortedFileInputStream final : public velox::common::FileInputStream,
   }
 
   bool hasData() const override {
-    return !currentValue_.empty() || !atEnd();
+    return hasCurrentRow_;
   }
 
   bool operator<(const velox::MergeStream& other) const override {
@@ -103,6 +105,7 @@ class SortedFileInputStream final : public velox::common::FileInputStream,
   const TStreamIdx streamIdx_;
   std::string currentKey_;
   std::string currentValue_;
+  bool hasCurrentRow_{false};
 };
 
 class LocalShuffleSerializedPage : public ShuffleSerializedPage {
@@ -407,6 +410,10 @@ void LocalShuffleWriter::collect(
     inProgressSizes_[partition] = 0;
   } else if (inProgressSizes_[partition] + rowSize >= buffer->capacity()) {
     writeBlock(partition);
+    if (rowSize > buffer->capacity()) {
+      buffer.reset();
+      buffer = velox::AlignedBuffer::allocate<char>(rowSize, pool_);
+    }
   }
   auto* rawBuffer = buffer->asMutable<char>();
   auto* writePos = rawBuffer + inProgressSizes_[partition];
