@@ -24,6 +24,7 @@
 #include "velox/common/base/tests/GTestUtils.h"
 #include "velox/common/encode/Base64.h"
 #include "velox/common/file/File.h"
+#include "velox/connectors/common/FileDataSource.h"
 #include "velox/connectors/hive/HiveConfig.h"
 #include "velox/connectors/hive/HiveConnector.h"
 #include "velox/connectors/hive/HiveDataSink.h"
@@ -2929,7 +2930,7 @@ std::shared_ptr<common::ScanSpec> makeDeltaScanSpec(
     const common::SubfieldFilters& filters,
     const RowTypePtr& rowType,
     memory::MemoryPool* pool) {
-  return connector::hive::makeScanSpec(
+  return connector::FileDataSource::makeScanSpec(
       rowType,
       /*outputSubfields=*/{},
       filters,
