@@ -66,7 +66,7 @@ std::unique_ptr<velox::connector::hive::HiveColumnHandle> makeHiveColumnHandle(
     const velox::TypePtr& dataType,
     const velox::TypePtr& physicalType,
     std::vector<velox::common::Subfield> requiredSubfields = {},
-    std::vector<velox::connector::hive::NamedExtraction> extractions = {}) {
+    std::vector<velox::connector::NamedExtraction> extractions = {}) {
   velox::connector::hive::HiveColumnHandle::ColumnParseParameters
       columnParseParameters;
   if (dataType->isDate()) {
@@ -236,18 +236,18 @@ DeltaPrestoToVeloxConnector::toVeloxColumnHandle(
       : dataType;
 
   std::vector<velox::common::Subfield> requiredSubfields;
-  std::vector<velox::connector::hive::NamedExtraction> extractions;
+  std::vector<velox::connector::NamedExtraction> extractions;
   const auto& sourceColumnName = deltaColumn->sourceSubfieldPath.empty()
       ? sourceName(deltaColumn->physicalName, deltaColumn->name)
       : deltaColumn->sourceSubfieldPath.front();
   if (!deltaColumn->sourceSubfieldPath.empty()) {
-    std::vector<velox::connector::hive::ExtractionPathElementPtr> path;
+    std::vector<velox::connector::ExtractionPathElementPtr> path;
     path.reserve(deltaColumn->sourceSubfieldPath.size() - 1);
     for (auto it = deltaColumn->sourceSubfieldPath.begin() + 1;
          it != deltaColumn->sourceSubfieldPath.end();
          ++it) {
       path.push_back(
-          velox::connector::hive::ExtractionPathElement::structField(*it));
+          velox::connector::ExtractionPathElement::structField(*it));
     }
     extractions.push_back({deltaColumn->name, std::move(path), dataType});
   } else if (deltaColumn->subfield) {

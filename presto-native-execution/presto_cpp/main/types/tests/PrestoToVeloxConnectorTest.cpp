@@ -2872,7 +2872,7 @@ TEST_F(PrestoToVeloxConnectorTest, deltaMappedSubfieldUsesPhysicalPath) {
   ASSERT_EQ(hiveColumn->extractions().size(), 1);
   ASSERT_EQ(hiveColumn->extractions()[0].chain.size(), 1);
   const auto* field =
-      dynamic_cast<const connector::hive::StructFieldExtractionPathElement*>(
+      dynamic_cast<const connector::StructFieldExtractionPathElement*>(
           hiveColumn->extractions()[0].chain[0].get());
   ASSERT_NE(field, nullptr);
   EXPECT_EQ(field->fieldName(), "col-child");
@@ -3017,7 +3017,7 @@ TEST_F(PrestoToVeloxConnectorTest, deltaPredicateSkipsParquetRowGroups) {
     auto reader = std::make_unique<parquet::ParquetReader>(
         std::make_unique<dwio::common::BufferedInput>(
             std::make_shared<InMemoryReadFile>(fileContent),
-            readerOptions.memoryPool()),
+            FileIoContext{.pool = &readerOptions.memoryPool()}),
         readerOptions);
     EXPECT_EQ(reader->fileMetaData().numRowGroups(), 2);
 
@@ -3115,7 +3115,7 @@ TEST_F(PrestoToVeloxConnectorTest, deltaReadsNestedPhysicalColumnName) {
   auto reader = std::make_unique<parquet::ParquetReader>(
       std::make_unique<dwio::common::BufferedInput>(
           std::make_shared<InMemoryReadFile>(fileContent),
-          readerOptions.memoryPool()),
+          FileIoContext{.pool = &readerOptions.memoryPool()}),
       readerOptions);
 
   dwio::common::RowReaderOptions rowReaderOptions;
