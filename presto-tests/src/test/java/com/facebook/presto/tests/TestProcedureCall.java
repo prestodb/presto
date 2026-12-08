@@ -98,6 +98,8 @@ public class TestProcedureCall
         assertCall("CALL test_args(3, 88, 'coerce', true)", "args", 3L, 88.0, "coerce", true);
         assertCall("CALL test_args(x => 123, y => 4.5, z => 'hello', q => true)", "args", 123L, 4.5, "hello", true);
         assertCall("CALL test_args(q => true, z => 'hello', y => 4.5, x => 123)", "args", 123L, 4.5, "hello", true);
+        assertCall("CALL test_args(X => 123, Y => 4.5, Z => 'hello', Q => true)", "args", 123L, 4.5, "hello", true);
+        assertCall("CALL test_args(\"x\" => 123, \"y\" => 4.5, \"z\" => 'hello', \"q\" => true)", "args", 123L, 4.5, "hello", true);
 
         assertCall("CALL test_nulls(123, null)", "nulls", 123L, null);
         assertCall("CALL test_nulls(null, 'apple')", "nulls", null, "apple");
@@ -124,7 +126,9 @@ public class TestProcedureCall
         assertCallFails("CALL test_args(x => 123, y => 4.5, q => true)", "line 1:1: Required procedure argument 'z' is missing");
         assertCallFails("CALL test_args(123, 4.5, 'hello', q => true)", "line 1:1: Named and positional arguments cannot be mixed");
         assertCallFails("CALL test_args(x => 3, x => 4)", "line 1:24: Duplicate procedure argument: x");
+        assertCallFails("CALL test_args(X => 3, x => 4)", "line 1:24: Duplicate procedure argument: x");
         assertCallFails("CALL test_args(t => 404)", "line 1:16: Unknown argument name: t");
+        assertCallFails("CALL test_args(\"X\" => 123, y => 4.5, z => 'hello', q => true)", "line 1:16: Unknown argument name: \"X\"");
         assertCallFails("CALL test_nulls('hello', null)", "line 1:17: Cannot cast type varchar(5) to bigint");
         assertCallFails("CALL test_nulls(null, 123)", "line 1:23: Cannot cast type integer to varchar");
     }

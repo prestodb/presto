@@ -165,24 +165,23 @@ public class CallTask
 
         // get the argument names in call order
         Map<String, CallArgument> names = new LinkedHashMap<>();
-        Set<String> canonicalNames = new HashSet<>();
         for (int i = 0; i < call.getArguments().size(); i++) {
             CallArgument argument = call.getArguments().get(i);
             if (argument.getNameIdentifier().isPresent()) {
                 Identifier name = argument.getNameIdentifier().get();
-                if (!canonicalNames.add(name.getCanonicalValue())) {
-                    throw new SemanticException(INVALID_PROCEDURE_ARGUMENTS, argument, "Duplicate procedure argument: %s", name.getValue());
+                Integer position = positions.get(name.getValue());
+                if (position == null && !name.isDelimited()) {
+                    if (ambiguousCanonicalPositions.contains(name.getCanonicalValue())) {
+                        throw new SemanticException(INVALID_PROCEDURE_ARGUMENTS, argument, "Ambiguous argument name: %s", formatArgumentName(name));
+                    }
+                    position = canonicalPositions.get(name.getCanonicalValue());
                 }
-                if (!name.isDelimited() && ambiguousCanonicalPositions.contains(name.getCanonicalValue())) {
-                    throw new SemanticException(INVALID_PROCEDURE_ARGUMENTS, argument, "Ambiguous argument name: %s", name.getValue());
-                }
-                Integer position = name.isDelimited() ? positions.get(name.getValue()) : canonicalPositions.get(name.getCanonicalValue());
                 if (position == null) {
-                    throw new SemanticException(INVALID_PROCEDURE_ARGUMENTS, argument, "Unknown argument name: %s", name.getValue());
+                    throw new SemanticException(INVALID_PROCEDURE_ARGUMENTS, argument, "Unknown argument name: %s", formatArgumentName(name));
                 }
                 String declaredName = procedure.getArguments().get(position).getName();
                 if (names.put(declaredName, argument) != null) {
-                    throw new SemanticException(INVALID_PROCEDURE_ARGUMENTS, argument, "Duplicate procedure argument: %s", name.getValue());
+                    throw new SemanticException(INVALID_PROCEDURE_ARGUMENTS, argument, "Duplicate procedure argument: %s", formatArgumentName(name));
                 }
             }
             else if (i < procedure.getArguments().size()) {
@@ -229,6 +228,14 @@ public class CallTask
         }
 
         return values;
+    }
+
+    private static String formatArgumentName(Identifier name)
+    {
+        if (name.isDelimited()) {
+            return '"' + name.getValue().replace("\"", "\"\"") + '"';
+        }
+        return name.getValue();
     }
 
     private static Object toTypeObjectValue(Session session, Type type, Object value)
