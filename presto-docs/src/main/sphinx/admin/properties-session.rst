@@ -1203,6 +1203,18 @@ Use to configure how long a query can be queued before it is terminated.
 
 The corresponding configuration property is :ref:`admin/properties:\`\`query.max-queued-time\`\``.
 
+``report_interrupted_planning_as_timeout``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``boolean``
+* **Default value:** ``false``
+
+Report a failure caused by the ``query_analyzer_timeout`` interrupt as ``QUERY_PLANNING_TIMEOUT``.
+Setting it to ``false`` turns this off for the query. Setting it to ``true`` has no effect unless
+the configuration property is enabled.
+
+The corresponding configuration property is :ref:`admin/properties:\`\`planner.report-interrupted-planning-as-timeout\`\``.
+
 View and Materialized View Properties
 --------------------------------------
 

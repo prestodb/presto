@@ -14,6 +14,7 @@
 package com.facebook.presto.execution;
 
 import com.facebook.airlift.units.Duration;
+import com.google.errorprone.annotations.concurrent.GuardedBy;
 
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
@@ -29,6 +30,10 @@ public class TimeoutThread
         implements AutoCloseable
 {
     private final Future<?> future;
+    @GuardedBy("this")
+    private boolean expired;
+    @GuardedBy("this")
+    private boolean closed;
 
     /**
      * @param thread Thread to be interrupted after timeout expires.
@@ -41,12 +46,34 @@ public class TimeoutThread
         requireNonNull(executor, "executor is null");
         requireNonNull(timeout, "timeout is null");
 
-        this.future = executor.schedule(thread::interrupt, timeout.roundTo(NANOSECONDS), NANOSECONDS);
+        this.future = executor.schedule(() -> expire(thread), timeout.roundTo(NANOSECONDS), NANOSECONDS);
     }
 
+    private synchronized void expire(Thread thread)
+    {
+        if (!closed) {
+            thread.interrupt();
+            expired = true;
+        }
+    }
+
+    /**
+     * Returns true if the timeout interrupted the thread before {@link #close()}.
+     */
+    public synchronized boolean hasExpired()
+    {
+        return expired;
+    }
+
+    /**
+     * Cancels the timeout. Once this returns, the timeout does not interrupt the thread.
+     */
     @Override
     public void close()
     {
+        synchronized (this) {
+            closed = true;
+        }
         future.cancel(true);
     }
 }
