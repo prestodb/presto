@@ -13,9 +13,18 @@
  */
 package com.facebook.presto.iceberg;
 
+import com.facebook.presto.Session;
+import com.facebook.presto.common.QualifiedObjectName;
+import com.facebook.presto.metadata.Metadata;
+import com.facebook.presto.spi.ConnectorTableMetadata;
+import com.facebook.presto.spi.TableHandle;
+import com.facebook.presto.spi.security.AllowAllAccessControl;
+import com.facebook.presto.spi.statistics.ColumnStatisticMetadata;
 import com.facebook.presto.testing.MaterializedResult;
 import com.facebook.presto.testing.MaterializedRow;
+import com.facebook.presto.testing.QueryRunner;
 import com.facebook.presto.tests.AbstractTestQueryFramework;
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.iceberg.CatalogUtil;
@@ -32,14 +41,26 @@ import org.apache.iceberg.hadoop.HadoopCatalog;
 import org.apache.iceberg.hadoop.HadoopOutputFile;
 import org.apache.iceberg.io.DataWriter;
 import org.apache.iceberg.parquet.Parquet;
+import org.apache.iceberg.types.Types;
 import org.testng.annotations.Test;
 
 import java.io.File;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 
 import static com.facebook.presto.iceberg.IcebergQueryRunner.ICEBERG_CATALOG;
+import static com.facebook.presto.spi.statistics.ColumnStatisticType.NUMBER_OF_NON_NULL_VALUES;
+import static com.facebook.presto.transaction.TransactionBuilder.transaction;
+import static com.google.common.collect.ImmutableSet.toImmutableSet;
 import static java.lang.String.format;
+import static java.util.Locale.ENGLISH;
+import static org.apache.iceberg.TableProperties.DEFAULT_WRITE_METRICS_MODE;
+import static org.apache.iceberg.TableProperties.METRICS_MAX_INFERRED_COLUMN_DEFAULTS;
+import static org.apache.iceberg.TableProperties.METRICS_MODE_COLUMN_CONF_PREFIX;
+import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNotNull;
 
 /**
@@ -50,6 +71,8 @@ public abstract class AbstractTestIcebergAnalyzeUppercaseColumns
         extends AbstractTestQueryFramework
 {
     protected static final String TEST_SCHEMA = "tpch";
+    // U+0130 lowercases to two characters, so this name and its normalized form differ in length
+    protected static final String DOTTED_I_COLUMN = "\u0130X";
 
     /**
      * Rows written into the partitioned table: {id, value, region}.
@@ -277,6 +300,145 @@ public abstract class AbstractTestIcebergAnalyzeUppercaseColumns
         }
 
         registerTable(tableName, table.location());
+    }
+
+    protected String getInferredMetricsTableName()
+    {
+        return getTableName() + "_inferred";
+    }
+
+    protected String getDefaultNoneMetricsTableName()
+    {
+        return getTableName() + "_default_none";
+    }
+
+    protected String getColumnNoneMetricsTableName()
+    {
+        return getTableName() + "_column_none";
+    }
+
+    /**
+     * Whether the catalog also collects Hive metastore statistics during ANALYZE, through a column
+     * selection separate from the Iceberg one.
+     */
+    protected boolean collectsHiveMetastoreStatistics()
+    {
+        return false;
+    }
+
+    /**
+     * Creates the tables whose ANALYZE column selection depends on looking up Iceberg metrics modes
+     * by the exact (non-lowercase) column name.
+     */
+    protected void setupMetricsModeTables(Catalog hadoopCatalog)
+    {
+        setupTable(hadoopCatalog, getInferredMetricsTableName(), integerSchema("ID", "Value", "orderId", "EXTRA"), ImmutableMap.of(
+                METRICS_MAX_INFERRED_COLUMN_DEFAULTS, "2"));
+        setupTable(hadoopCatalog, getDefaultNoneMetricsTableName(), integerSchema("ID", "CountsCol", "TruncCol", "FullCol"), ImmutableMap.of(
+                DEFAULT_WRITE_METRICS_MODE, "none",
+                METRICS_MODE_COLUMN_CONF_PREFIX + "CountsCol", "counts",
+                METRICS_MODE_COLUMN_CONF_PREFIX + "TruncCol", "truncate(8)",
+                METRICS_MODE_COLUMN_CONF_PREFIX + "FullCol", "full"));
+        setupTable(hadoopCatalog, getColumnNoneMetricsTableName(), integerSchema("ID", "Skipped", DOTTED_I_COLUMN), ImmutableMap.of(
+                METRICS_MODE_COLUMN_CONF_PREFIX + "Skipped", "none",
+                METRICS_MODE_COLUMN_CONF_PREFIX + DOTTED_I_COLUMN, "none"));
+    }
+
+    protected void unregisterMetricsModeTables()
+    {
+        unregisterTableQuietly(getInferredMetricsTableName());
+        unregisterTableQuietly(getDefaultNoneMetricsTableName());
+        unregisterTableQuietly(getColumnNoneMetricsTableName());
+    }
+
+    @Test
+    public void testAnalyzeCollectsColumnsWithinInferredMetricsLimit()
+    {
+        assertStatisticsCollected(getInferredMetricsTableName(), ImmutableMap.of(
+                "id", true,
+                "value", true,
+                "orderid", false,
+                "extra", false));
+    }
+
+    @Test
+    public void testAnalyzeCollectsColumnsWithAnyMetricsModeOtherThanNone()
+    {
+        assertStatisticsCollected(getDefaultNoneMetricsTableName(), ImmutableMap.of(
+                "id", false,
+                "countscol", true,
+                "trunccol", true,
+                "fullcol", true));
+    }
+
+    @Test
+    public void testAnalyzeSkipsColumnsWithMetricsModeNone()
+    {
+        assertStatisticsCollected(getColumnNoneMetricsTableName(), ImmutableMap.of(
+                "id", true,
+                "skipped", false,
+                DOTTED_I_COLUMN.toLowerCase(ENGLISH), false));
+    }
+
+    /**
+     * Asserts which columns ANALYZE would collect statistics for, as planned by
+     * {@code getStatisticsCollectionMetadata}. Iceberg statistics are the ones computed by a SQL
+     * expression ({@code sketch_theta}, {@code sketch_kll}); Hive metastore statistics are recognized
+     * by {@code NUMBER_OF_NON_NULL_VALUES}, which only the Hive selection produces.
+     */
+    protected void assertStatisticsCollected(String tableName, Map<String, Boolean> expectedByColumn)
+    {
+        Set<ColumnStatisticMetadata> statistics = plannedColumnStatistics(tableName);
+        Set<String> icebergColumns = statistics.stream()
+                .filter(ColumnStatisticMetadata::isSqlExpression)
+                .map(ColumnStatisticMetadata::getColumnName)
+                .collect(toImmutableSet());
+        Set<String> hiveColumns = statistics.stream()
+                .filter(statistic -> statistic.getStatisticType() == NUMBER_OF_NON_NULL_VALUES)
+                .map(ColumnStatisticMetadata::getColumnName)
+                .collect(toImmutableSet());
+
+        expectedByColumn.forEach((column, expected) -> {
+            assertEquals(icebergColumns.contains(column), (boolean) expected, format("Iceberg statistics for column '%s' of %s", column, tableName));
+            if (collectsHiveMetastoreStatistics()) {
+                assertEquals(hiveColumns.contains(column), (boolean) expected, format("Hive metastore statistics for column '%s' of %s", column, tableName));
+            }
+        });
+    }
+
+    private Set<ColumnStatisticMetadata> plannedColumnStatistics(String tableName)
+    {
+        QueryRunner queryRunner = getQueryRunner();
+        return transaction(queryRunner.getTransactionManager(), new AllowAllAccessControl())
+                .singleStatement()
+                .execute(getSession(), (Function<Session, Set<ColumnStatisticMetadata>>) session -> {
+                    Metadata metadata = queryRunner.getMetadata();
+                    TableHandle tableHandle = metadata.getTableHandleForStatisticsCollection(
+                            session,
+                            new QualifiedObjectName(ICEBERG_CATALOG, TEST_SCHEMA, tableName),
+                            ImmutableMap.of()).get();
+                    ConnectorTableMetadata tableMetadata = metadata.getTableMetadata(session, tableHandle).getMetadata();
+                    return metadata.getStatisticsCollectionMetadata(session, ICEBERG_CATALOG, tableMetadata).getColumnStatistics();
+                });
+    }
+
+    protected void setupTable(Catalog hadoopCatalog, String tableName, Schema schema, Map<String, String> tableProperties)
+    {
+        Table table = hadoopCatalog.createTable(
+                org.apache.iceberg.catalog.TableIdentifier.of(TEST_SCHEMA, tableName),
+                schema,
+                PartitionSpec.unpartitioned(),
+                tableProperties);
+        registerTable(tableName, table.location());
+    }
+
+    protected static Schema integerSchema(String... columnNames)
+    {
+        ImmutableList.Builder<Types.NestedField> fields = ImmutableList.builder();
+        for (int i = 0; i < columnNames.length; i++) {
+            fields.add(Types.NestedField.optional(i + 1, columnNames[i], Types.IntegerType.get()));
+        }
+        return new Schema(fields.build());
     }
 
     @Test
