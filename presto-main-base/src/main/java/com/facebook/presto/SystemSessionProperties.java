@@ -443,6 +443,8 @@ public final class SystemSessionProperties
     public static final String TRY_FUNCTION_CATCHABLE_ERRORS = "try_function_catchable_errors";
     public static final String PUSH_FILTER_THROUGH_SELECTING_AGGREGATION = "push_filter_through_selecting_aggregation";
     public static final String OPTIMIZE_ROW_IN_PREDICATE = "optimize_row_in_predicate";
+    public static final String LOCAL_SORT_PARTITIONED_WRITE = "local_sort_partitioned_write";
+    public static final String LOCAL_HASH_SORT_PARTITIONED_WRITE = "local_hash_sort_partitioned_write";
     public static final String ALWAYS_ANALYZE_CREATE_TABLE_QUERY_ENABLED = "always_analyze_create_table_query_enabled";
     public static final String LEGACY_ST_EQUALS = "legacy_st_equals";
 
@@ -2552,6 +2554,14 @@ public final class SystemSessionProperties
                         "Optimize ROW(...) IN/NOT IN (ROW(...), ...) by adding per-column IN/NOT IN predicates to help the domain translator extract constraints",
                         featuresConfig.isOptimizeRowInPredicate(),
                         false),
+                booleanProperty(LOCAL_SORT_PARTITIONED_WRITE,
+                        "Sort each writer stream of a partitioned write by the partition columns, without exchanging rows, so the writer can close a partition's file when the key changes",
+                        false,
+                        false),
+                booleanProperty(LOCAL_HASH_SORT_PARTITIONED_WRITE,
+                        "Hash the rows of each task of a partitioned write to its writer streams by the partition columns, then sort each stream by them as local_sort_partitioned_write does. No rows move between tasks",
+                        false,
+                        false),
                 booleanProperty(
                         ALWAYS_ANALYZE_CREATE_TABLE_QUERY_ENABLED,
                         "When enabled, analyze inner query on CTAS IF NOT EXISTS to populate view definitions for access control checks",
@@ -4361,6 +4371,16 @@ public final class SystemSessionProperties
     public static boolean isOptimizeRowInPredicate(Session session)
     {
         return session.getSystemProperty(OPTIMIZE_ROW_IN_PREDICATE, Boolean.class);
+    }
+
+    public static boolean isLocalSortPartitionedWriteEnabled(Session session)
+    {
+        return session.getSystemProperty(LOCAL_SORT_PARTITIONED_WRITE, Boolean.class);
+    }
+
+    public static boolean isLocalHashSortPartitionedWriteEnabled(Session session)
+    {
+        return session.getSystemProperty(LOCAL_HASH_SORT_PARTITIONED_WRITE, Boolean.class);
     }
 
     public static boolean isAlwaysAnalyzeCreateTableQueryEnabled(Session session)

@@ -15,12 +15,14 @@
 #include "presto_cpp/main/PrestoToVeloxQueryConfig.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <functional>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -30,6 +32,7 @@
 #include <folly/String.h>
 #include <presto_cpp/presto_protocol/core/presto_protocol_core.h>
 #include <velox/common/config/Config.h>
+#include <velox/connectors/hive/HiveConfig.h>
 #include <velox/core/QueryCtx.h>
 
 #include "presto_cpp/main/common/Configs.h"
@@ -315,6 +318,22 @@ std::unordered_map<std::string, std::string> toVeloxConfigs(
 }
 
 namespace {
+// The planner rules behind these session properties sort each writer stream by
+// the partition columns, so the Hive sink keeps one open file per stream.
+bool clusteredPartitionWrite(const protocol::SessionRepresentation& session) {
+  constexpr auto kClusteredWriteSessionProperties =
+      std::to_array<std::string_view>(
+          {"local_sort_partitioned_write",
+           "local_hash_sort_partitioned_write"});
+  return std::ranges::any_of(
+      kClusteredWriteSessionProperties,
+      [&session](const std::string_view name) {
+        const auto property = session.systemProperties.find(std::string(name));
+        return property != session.systemProperties.end() &&
+            folly::to<bool>(property->second);
+      });
+}
+
 std::unordered_map<std::string, std::shared_ptr<velox::config::ConfigBase>>
 toConnectorConfigs(
     const protocol::TaskUpdateRequest& taskUpdateRequest,
@@ -331,6 +350,11 @@ toConnectorConfigs(
       connectorConfig.emplace(veloxConfig, sessionProperty.second);
     }
     util::migrateLegacyHiveParquetSessionKeys(connectorConfig);
+    if (clusteredPartitionWrite(taskUpdateRequest.session)) {
+      connectorConfig.try_emplace(
+          velox::connector::hive::HiveConfig::kClusteredPartitionWriteSession,
+          "true");
+    }
     for (const auto& [key, credential] : taskUpdateRequest.extraCredentials) {
       credentialKeys.write(
           connectorConfig,
