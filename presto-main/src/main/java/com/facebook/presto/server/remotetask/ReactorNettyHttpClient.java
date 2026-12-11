@@ -14,6 +14,7 @@
 package com.facebook.presto.server.remotetask;
 
 import com.facebook.airlift.http.client.HeaderName;
+import com.facebook.airlift.http.client.HttpRequestFilter;
 import com.facebook.airlift.http.client.Request;
 import com.facebook.airlift.http.client.RequestStats;
 import com.facebook.airlift.http.client.Response;
@@ -21,10 +22,12 @@ import com.facebook.airlift.http.client.ResponseHandler;
 import com.facebook.airlift.http.client.StaticBodyGenerator;
 import com.facebook.airlift.log.Logger;
 import com.facebook.airlift.units.Duration;
+import com.facebook.presto.operator.ForScheduler;
 import com.github.luben.zstd.ZstdInputStream;
 import com.github.luben.zstd.ZstdOutputStreamNoFinalizer;
 import com.google.common.base.Splitter;
 import com.google.common.collect.ArrayListMultimap;
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ListMultimap;
 import com.google.common.util.concurrent.SettableFuture;
 import com.google.inject.Inject;
@@ -58,9 +61,11 @@ import java.security.GeneralSecurityException;
 import java.security.PrivateKey;
 import java.security.cert.X509Certificate;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
@@ -99,12 +104,14 @@ public class ReactorNettyHttpClient
     private final boolean isHttp2CompressionEnabled;
     private final int payloadSizeThreshold;
     private final double compressionSavingThreshold;
+    private final List<HttpRequestFilter> requestFilters;
 
     @Inject
-    public ReactorNettyHttpClient(ReactorNettyHttpClientConfig config, HttpClientConnectionPoolStats connectionPoolStats, HttpClientStats httpClientStats)
+    public ReactorNettyHttpClient(ReactorNettyHttpClientConfig config, HttpClientConnectionPoolStats connectionPoolStats, HttpClientStats httpClientStats, @ForScheduler Set<HttpRequestFilter> requestFilters)
     {
         this.connectionPoolStats = connectionPoolStats;
         this.httpClientStats = httpClientStats;
+        this.requestFilters = ImmutableList.copyOf(requestFilters);
         this.isHttp2CompressionEnabled = config.isHttp2CompressionEnabled();
         this.payloadSizeThreshold = config.getPayloadSizeThreshold();
         this.compressionSavingThreshold = config.getCompressionSavingThreshold();
@@ -233,8 +240,9 @@ public class ReactorNettyHttpClient
         throw new UnsupportedOperationException();
     }
 
-    public <T, E extends Exception> HttpResponseFuture<T> executeAsync(Request airliftRequest, ResponseHandler<T, E> responseHandler)
+    public <T, E extends Exception> HttpResponseFuture<T> executeAsync(Request request, ResponseHandler<T, E> responseHandler)
     {
+        Request airliftRequest = applyRequestFilters(request);
         SettableFuture<Object> listenableFuture = SettableFuture.create();
 
         // Set the request headers
@@ -352,6 +360,14 @@ public class ReactorNettyHttpClient
                 return "";
             }
         };
+    }
+
+    private Request applyRequestFilters(Request request)
+    {
+        for (HttpRequestFilter requestFilter : requestFilters) {
+            request = requestFilter.filterRequest(request);
+        }
+        return request;
     }
 
     public void onSuccess(ResponseHandler responseHandler, InputStream inputStream, HttpClientResponse response, SettableFuture<Object> listenableFuture)

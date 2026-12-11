@@ -17,6 +17,7 @@ import com.facebook.airlift.concurrent.BoundedExecutor;
 import com.facebook.airlift.configuration.AbstractConfigurationAwareModule;
 import com.facebook.airlift.discovery.server.EmbeddedDiscoveryModule;
 import com.facebook.airlift.http.client.HttpClient;
+import com.facebook.airlift.http.client.HttpRequestFilter;
 import com.facebook.airlift.http.server.HttpServerBinder.HttpResourceBinding;
 import com.facebook.airlift.units.Duration;
 import com.facebook.presto.client.QueryResults;
@@ -305,6 +306,7 @@ public class CoordinatorModule
             binder.bind(HttpClientConnectionPoolStats.class).in(Scopes.SINGLETON);
             newExporter(binder).export(HttpClientConnectionPoolStats.class).withGeneratedName();
             binder.bind(HttpClient.class).annotatedWith(ForScheduler.class).to(ReactorNettyHttpClient.class);
+            newSetBinder(binder, HttpRequestFilter.class, ForScheduler.class).addBinding().to(InternalAuthenticationManager.class);
         }
         else {
             httpClientBinder(binder).bindHttpClient("scheduler", ForScheduler.class)
