@@ -14,9 +14,13 @@
 #include "presto_cpp/main/Announcer.h"
 #include <boost/algorithm/string.hpp>
 #include <boost/filesystem.hpp>
+#include <folly/ScopeGuard.h>
+#include <folly/Synchronized.h>
 #include <gtest/gtest.h>
+#include <thread>
 #include "presto_cpp/main/common/Utils.h"
 #include "presto_cpp/main/tests/HttpServerWrapper.h"
+#include "velox/common/base/Exceptions.h"
 
 DECLARE_bool(velox_memory_leak_check_enabled);
 
@@ -77,17 +81,17 @@ static std::unique_ptr<http::HttpServer> createHttpServer(
 }
 
 std::unique_ptr<facebook::presto::test::HttpServerWrapper> makeDiscoveryServer(
-    std::function<void()> onAnnouncement,
+    std::function<void(const proxygen::HTTPMessage&)> onAnnouncement,
     bool useHttps) {
   auto httpServer = createHttpServer(useHttps);
 
   httpServer->registerPut(
       R"(/v1/announcement/(.+))",
       [onAnnouncement](
-          proxygen::HTTPMessage* /*message*/,
+          proxygen::HTTPMessage* message,
           const std::vector<std::unique_ptr<folly::IOBuf>>& /*body*/,
           proxygen::ResponseHandler* downstream) mutable {
-        onAnnouncement();
+        onAnnouncement(*message);
         proxygen::ResponseBuilder(downstream)
             .status(http::kHttpAccepted, "Accepted")
             .sendWithEOM();
@@ -119,7 +123,8 @@ class TestCoordinatorDiscoverer : public CoordinatorDiscoverer {
       : announcementCnt(0), addressLookupCnt(0), useHttps(useHttps) {
     onAnnouncement = [this,
                       promiseHolder = std::make_shared<PromiseHolder<bool>>(
-                          std::move(announcementPromise))]() {
+                          std::move(announcementPromise))](
+                         const proxygen::HTTPMessage& /*message*/) {
       if (++announcementCnt == 5) {
         promiseHolder->get().setValue(true);
       }
@@ -151,7 +156,7 @@ class TestCoordinatorDiscoverer : public CoordinatorDiscoverer {
 
   std::unique_ptr<test::HttpServerWrapper> discoveryServer;
   folly::SocketAddress serverAddress;
-  std::function<void()> onAnnouncement;
+  std::function<void(const proxygen::HTTPMessage&)> onAnnouncement;
   std::atomic_int announcementCnt;
   std::atomic_int addressLookupCnt;
   bool useHttps;
@@ -183,6 +188,76 @@ TEST_P(AnnouncerTestSuite, basic) {
   ASSERT_TRUE(std::move(future).getTry().hasValue());
   ASSERT_GE(coordinatorDiscoverer->addressLookupCnt, 8);
   announcer.stop();
+}
+
+class FixedCoordinatorDiscoverer : public CoordinatorDiscoverer {
+ public:
+  explicit FixedCoordinatorDiscoverer(folly::SocketAddress address)
+      : address_(std::move(address)) {}
+
+  folly::SocketAddress updateAddress() override {
+    return address_;
+  }
+
+ private:
+  const folly::SocketAddress address_;
+};
+
+// Announcements carry the credentials the internal request signer adds. One
+// that cannot be signed, whatever the signer throws, is not sent unsigned: it
+// is retried until signing succeeds.
+TEST_P(AnnouncerTestSuite, signsAnnouncements) {
+  const bool useHttps = GetParam();
+  constexpr std::string_view kTokenHeader{"X-Test-Token"};
+  folly::Synchronized<std::vector<std::string>> tokens;
+  auto discoveryServer = makeDiscoveryServer(
+      [&](const proxygen::HTTPMessage& message) {
+        tokens.wlock()->push_back(
+            message.getHeaders().getSingleOrEmpty(kTokenHeader));
+      },
+      useHttps);
+  auto coordinatorDiscoverer = std::make_shared<FixedCoordinatorDiscoverer>(
+      discoveryServer->start().get());
+
+  SCOPE_EXIT {
+    http::setInternalRequestSigner(nullptr);
+  };
+  http::setInternalRequestSigner(
+      [](proxygen::HTTPMessage& /*request*/) { throw 1; });
+
+  Announcer announcer(
+      "127.0.0.1",
+      useHttps,
+      1234,
+      coordinatorDiscoverer,
+      "testversion",
+      "testing",
+      "test-node",
+      "test-node-location",
+      "DEFAULT",
+      false,
+      {"hive"},
+      100 /*milliseconds*/,
+      useHttps ? sslContext_ : nullptr);
+  announcer.start();
+
+  std::this_thread::sleep_for(std::chrono::seconds(1));
+  EXPECT_TRUE(tokens.rlock()->empty());
+
+  http::setInternalRequestSigner([&](proxygen::HTTPMessage& request) {
+    request.getHeaders().set(kTokenHeader, "signed");
+  });
+  for (int i = 0; i < 200 && tokens.rlock()->empty(); ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+  announcer.stop();
+  discoveryServer->stop();
+
+  const auto received = tokens.copy();
+  ASSERT_FALSE(received.empty());
+  for (const auto& token : received) {
+    EXPECT_EQ(token, "signed");
+  }
 }
 
 INSTANTIATE_TEST_CASE_P(
