@@ -32,6 +32,8 @@ import com.facebook.presto.spi.connector.ConnectorCapabilities;
 import com.facebook.presto.spi.constraints.TableConstraint;
 import com.facebook.presto.spi.security.AllowAllAccessControl;
 import com.facebook.presto.sql.analyzer.SemanticException;
+import com.facebook.presto.sql.parser.ParsingOptions;
+import com.facebook.presto.sql.parser.SqlParser;
 import com.facebook.presto.sql.tree.ColumnDefinition;
 import com.facebook.presto.sql.tree.ConstraintSpecification;
 import com.facebook.presto.sql.tree.CreateTable;
@@ -55,8 +57,11 @@ import static com.facebook.presto.metadata.FunctionAndTypeManager.createTestFunc
 import static com.facebook.presto.spi.StandardErrorCode.ALREADY_EXISTS;
 import static com.facebook.presto.spi.connector.ConnectorCapabilities.NOT_NULL_COLUMN_CONSTRAINT;
 import static com.facebook.presto.spi.connector.ConnectorCapabilities.PRIMARY_KEY_CONSTRAINT;
+import static com.facebook.presto.spi.connector.ConnectorCapabilities.SUPPORTS_DERIVED_COLUMNS;
 import static com.facebook.presto.spi.connector.ConnectorCapabilities.UNIQUE_CONSTRAINT;
+import static com.facebook.presto.spi.derivedcolumns.DerivedColumnType.GENERATED_ALWAYS_PERSISTENT;
 import static com.facebook.presto.spi.session.PropertyMetadata.stringProperty;
+import static com.facebook.presto.sql.parser.ParsingOptions.DecimalLiteralTreatment.AS_DECIMAL;
 import static com.facebook.presto.sql.tree.ConstraintSpecification.ConstraintType.PRIMARY_KEY;
 import static com.facebook.presto.sql.tree.ConstraintSpecification.ConstraintType.UNIQUE;
 import static com.facebook.presto.testing.TestingSession.createBogusTestingCatalog;
@@ -76,6 +81,7 @@ import static org.testng.Assert.fail;
 public class TestCreateTableTask
 {
     private static final String CATALOG_NAME = "catalog";
+    private static final SqlParser SQL_PARSER = new SqlParser();
     private CatalogManager catalogManager;
     private FunctionAndTypeManager functionAndTypeManager;
     private TransactionManager transactionManager;
@@ -270,6 +276,63 @@ public class TestCreateTableTask
         getFutureValue(new CreateTableTask().internalExecute(statement, metadata, new AllowAllAccessControl(), testSession, emptyList(), warningCollector, ""));
     }
 
+    @Test
+    public void testCreateWithDerivedColumns()
+    {
+        metadata.setConnectorCapabilities(SUPPORTS_DERIVED_COLUMNS);
+        // A derived column can reference a column that is defined after it
+        executeCreateTable("CREATE TABLE IF NOT EXISTS test_table (c2_lower VARCHAR AS lower(c2), c1 BIGINT, c2 VARCHAR, c1_doubled BIGINT GENERATED ALWAYS AS c1 * 2 PERSISTENT)");
+
+        assertEquals(metadata.getCreateTableCallCount(), 1);
+        List<ColumnMetadata> columns = metadata.getReceivedTableMetadata().get(0).getColumns();
+        assertEquals(columns.size(), 4);
+        assertEquals(columns.get(0).getDerivedColumnSpec().get().getDerivedColumnExpression(), "\"lower\"(c2)");
+        assertFalse(columns.get(1).getDerivedColumnSpec().isPresent());
+        assertFalse(columns.get(2).getDerivedColumnSpec().isPresent());
+        assertEquals(columns.get(3).getDerivedColumnSpec().get().getDerivedColumnType(), GENERATED_ALWAYS_PERSISTENT);
+    }
+
+    @Test(expectedExceptions = SemanticException.class, expectedExceptionsMessageRegExp = "line 1:38: Catalog 'catalog' does not support derived columns")
+    public void testCreateWithDerivedColumnUnsupportedByConnector()
+    {
+        executeCreateTable("CREATE TABLE test_table (c2 VARCHAR, c2_lower VARCHAR AS lower(c2))");
+    }
+
+    @Test(expectedExceptions = SemanticException.class, expectedExceptionsMessageRegExp = "line 1:38: Derived column 'c2_lower': VIRTUAL derived columns are not supported")
+    public void testCreateWithVirtualDerivedColumn()
+    {
+        metadata.setConnectorCapabilities(SUPPORTS_DERIVED_COLUMNS);
+        executeCreateTable("CREATE TABLE test_table (c2 VARCHAR, c2_lower VARCHAR AS lower(c2) VIRTUAL)");
+    }
+
+    // The error points at the column definition, not at a position inside the stored expression text
+    @Test(expectedExceptions = SemanticException.class, expectedExceptionsMessageRegExp = "line 1:37: Derived column 'noisy': expression must be deterministic, but it uses random")
+    public void testCreateWithNonDeterministicDerivedColumn()
+    {
+        metadata.setConnectorCapabilities(SUPPORTS_DERIVED_COLUMNS);
+        executeCreateTable("CREATE TABLE test_table (c1 DOUBLE, noisy DOUBLE AS c1 * random())");
+    }
+
+    @Test(expectedExceptions = SemanticException.class, expectedExceptionsMessageRegExp = ".*Derived column 'c2_upper': expression cannot reference derived column 'c2_lower'")
+    public void testCreateWithDerivedColumnReferencingDerivedColumn()
+    {
+        metadata.setConnectorCapabilities(SUPPORTS_DERIVED_COLUMNS);
+        executeCreateTable("CREATE TABLE test_table (c2 VARCHAR, c2_lower VARCHAR AS lower(c2), c2_upper VARCHAR AS upper(c2_lower))");
+    }
+
+    @Test(expectedExceptions = SemanticException.class, expectedExceptionsMessageRegExp = ".*Derived column 'c2_lower' is of type bigint, but its expression is of type varchar")
+    public void testCreateWithDerivedColumnOfWrongType()
+    {
+        metadata.setConnectorCapabilities(SUPPORTS_DERIVED_COLUMNS);
+        executeCreateTable("CREATE TABLE test_table (c2 VARCHAR, c2_lower BIGINT AS lower(c2))");
+    }
+
+    private void executeCreateTable(String sql)
+    {
+        CreateTable statement = (CreateTable) SQL_PARSER.createStatement(sql, ParsingOptions.builder().setDecimalLiteralTreatment(AS_DECIMAL).build());
+        getFutureValue(new CreateTableTask().internalExecute(statement, metadata, new AllowAllAccessControl(), testSession, emptyList(), warningCollector, ""));
+    }
+
     private static class MockMetadata
             extends AbstractMockMetadata
     {
@@ -319,6 +382,12 @@ public class TestCreateTableTask
         public Type getType(TypeSignature signature)
         {
             return functionAndTypeManager.getType(signature);
+        }
+
+        @Override
+        public FunctionAndTypeManager getFunctionAndTypeManager()
+        {
+            return functionAndTypeManager;
         }
 
         @Override

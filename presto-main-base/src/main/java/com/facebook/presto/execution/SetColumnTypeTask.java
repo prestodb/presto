@@ -18,6 +18,7 @@ import com.facebook.presto.common.QualifiedObjectName;
 import com.facebook.presto.common.type.Type;
 import com.facebook.presto.metadata.Metadata;
 import com.facebook.presto.spi.ColumnHandle;
+import com.facebook.presto.spi.ColumnMetadata;
 import com.facebook.presto.spi.MaterializedViewDefinition;
 import com.facebook.presto.spi.TableHandle;
 import com.facebook.presto.spi.WarningCollector;
@@ -38,6 +39,10 @@ import java.util.Optional;
 import static com.facebook.presto.common.type.TypeSignature.parseTypeSignature;
 import static com.facebook.presto.common.type.UnknownType.UNKNOWN;
 import static com.facebook.presto.metadata.MetadataUtil.createQualifiedObjectName;
+import static com.facebook.presto.sql.analyzer.DerivedColumnAnalyzer.checkCanAlterNestedFields;
+import static com.facebook.presto.sql.analyzer.DerivedColumnAnalyzer.checkNoDependentDerivedColumns;
+import static com.facebook.presto.sql.analyzer.DerivedColumnAnalyzer.supportsDerivedColumns;
+import static com.facebook.presto.sql.analyzer.DerivedColumnAnalyzer.validateDerivedColumn;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.MISSING_COLUMN;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.MISSING_TABLE;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.TYPE_MISMATCH;
@@ -94,6 +99,9 @@ public class SetColumnTypeTask
             throw new SemanticException(MISSING_COLUMN, statement, "Column '%s' does not exist", statement.getColumnName());
         }
         Type type = getColumnType(statement);
+        if (supportsDerivedColumns(session, metadata, tableHandleOptional.getConnectorId())) {
+            checkDerivedColumns(statement, metadata, session, tableName, tableHandleOptional, columnPath, type, warningCollector);
+        }
         if (columnPath.size() == 1) {
             metadata.setColumnType(session, tableHandleOptional, column, type);
         }
@@ -102,6 +110,35 @@ public class SetColumnTypeTask
         }
 
         return immediateFuture(null);
+    }
+
+    private static void checkDerivedColumns(
+            SetColumnType statement,
+            Metadata metadata,
+            Session session,
+            QualifiedObjectName tableName,
+            TableHandle tableHandle,
+            List<String> columnPath,
+            Type type,
+            WarningCollector warningCollector)
+    {
+        List<ColumnMetadata> tableColumns = metadata.getTableMetadata(session, tableHandle).getColumns();
+        String columnName = columnPath.get(0);
+        if (columnPath.size() > 1) {
+            checkCanAlterNestedFields(session, metadata, tableName.getCatalogName(), tableColumns, columnName, statement);
+            return;
+        }
+
+        Optional<ColumnMetadata> derivedColumn = tableColumns.stream()
+                .filter(column -> column.getName().equals(columnName) && column.getDerivedColumnSpec().isPresent())
+                .findFirst();
+        if (derivedColumn.isPresent()) {
+            // The derived column can change type as long as its expression can still be inserted into it
+            validateDerivedColumn(session, metadata, tableName.getCatalogName(), derivedColumn.get().toBuilder().setType(type).build(), tableColumns, statement, warningCollector);
+        }
+        else {
+            checkNoDependentDerivedColumns(session, metadata, tableName.getCatalogName(), tableColumns, columnName, "change the type of", statement);
+        }
     }
 
     private Type getColumnType(SetColumnType statement)

@@ -33,6 +33,8 @@ import java.util.Map;
 import java.util.Optional;
 
 import static com.facebook.presto.metadata.MetadataUtil.createQualifiedObjectName;
+import static com.facebook.presto.sql.analyzer.DerivedColumnAnalyzer.checkNoDependentDerivedColumns;
+import static com.facebook.presto.sql.analyzer.DerivedColumnAnalyzer.supportsDerivedColumns;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.COLUMN_ALREADY_EXISTS;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.MISSING_COLUMN;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.MISSING_TABLE;
@@ -92,6 +94,11 @@ public class RenameColumnTask
 
         if (metadata.getColumnMetadata(session, tableHandle, columnHandle).isHidden()) {
             throw new SemanticException(NOT_SUPPORTED, statement, "Cannot rename hidden column");
+        }
+
+        // Derived column expressions reference columns by name, so renaming one of those columns would break them
+        if (supportsDerivedColumns(session, metadata, tableHandle.getConnectorId())) {
+            checkNoDependentDerivedColumns(session, metadata, tableName.getCatalogName(), metadata.getTableMetadata(session, tableHandle).getColumns(), source, "rename", statement);
         }
 
         metadata.renameColumn(session, tableHandle, columnHandle, target);

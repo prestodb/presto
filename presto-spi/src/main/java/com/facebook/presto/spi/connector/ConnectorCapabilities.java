@@ -29,5 +29,10 @@ public enum ConnectorCapabilities
      * files and always read back as NULL.
      */
     SUPPORTS_UNKNOWN_COLUMN_TYPE,
-    SUPPORTS_LEGACY_MATERIALIZED_VIEW_SET_PROPERTIES
+    SUPPORTS_LEGACY_MATERIALIZED_VIEW_SET_PROPERTIES,
+    /**
+     * The connector supports derived column definition of a column as defined in
+     * {@link com.facebook.presto.spi.ColumnMetadata#getDerivedColumnSpec()}.
+     */
+    SUPPORTS_DERIVED_COLUMNS
 }
