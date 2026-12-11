@@ -180,6 +180,15 @@ SessionProperties::SessionProperties() {
       std::to_string(c.maxSpillBytes()));
 
   addSessionProperty(
+      kSpillPrefixSortMaxBytes,
+      "Maximum scratch memory in bytes per spill run for prefix-sort. "
+      "Use 0 for no byte limit.",
+      BIGINT(),
+      false,
+      QueryConfig::kSpillPrefixSortMaxBytes,
+      fmt::to_string(c.spillPrefixSortMaxBytes()));
+
+  addSessionProperty(
       kHashProbeBloomFilterPushdownMaxSize,
       "Native Execution only. Maximum size in bytes of the Bloom filter that a "
       "hash join builds from its build-side keys and pushes down to the "
@@ -661,6 +670,14 @@ SessionProperties::SessionProperties() {
       false,
       QueryConfig::kPrefixSortMinRows,
       std::to_string(c.prefixSortMinRows()));
+
+  addSessionProperty(
+      kPrefixSortMaxStringPrefixLength,
+      "Maximum number of bytes to be stored in prefix-sort buffer for a string key.",
+      INTEGER(),
+      false,
+      QueryConfig::kPrefixSortMaxStringPrefixLength,
+      fmt::to_string(c.prefixSortMaxStringPrefixLength()));
 
   addSessionProperty(
       kScaleWriterRebalanceMaxMemoryUsageRatio,

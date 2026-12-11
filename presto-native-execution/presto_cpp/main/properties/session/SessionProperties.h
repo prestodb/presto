@@ -106,6 +106,11 @@ class SessionProperties : public SessionPropertiesProvider {
 
   static constexpr const char* kMaxSpillBytes = "native_max_spill_bytes";
 
+  /// Maximum scratch memory in bytes per spill run for prefix-sort. 0 disables
+  /// the byte limit.
+  static constexpr const char* kSpillPrefixSortMaxBytes =
+      "native_spill_prefixsort_max_bytes";
+
   /// Maximum size in bytes of the Bloom filter that a hash join builds from its
   /// build-side keys and pushes down to the probe-side table scan. 0 disables
   /// the push-down.
@@ -368,6 +373,10 @@ class SessionProperties : public SessionPropertiesProvider {
   /// been derived using micro-benchmarking.
   static constexpr const char* kPrefixSortMinRows =
       "native_prefixsort_min_rows";
+
+  /// Maximum number of bytes to store in prefix-sort buffer for a string key.
+  static constexpr const char* kPrefixSortMaxStringPrefixLength =
+      "native_prefixsort_max_string_prefix_length";
 
   /// The compression algorithm type to compress the shuffle.
   static constexpr const char* kShuffleCompressionCodec =

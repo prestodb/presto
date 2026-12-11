@@ -75,6 +75,7 @@ public class NativeWorkerSessionPropertyProvider
     public static final String NATIVE_ABANDON_PARTIAL_AGGREGATION_MIN_ROWS = "native_abandon_partial_aggregation_min_rows";
     public static final String NATIVE_ABANDON_PARTIAL_AGGREGATION_MIN_PCT = "native_abandon_partial_aggregation_min_pct";
     public static final String NATIVE_MAX_SPILL_BYTES = "native_max_spill_bytes";
+    public static final String NATIVE_SPILL_PREFIXSORT_MAX_BYTES = "native_spill_prefixsort_max_bytes";
     public static final String NATIVE_HASH_PROBE_BLOOM_FILTER_PUSHDOWN_MAX_SIZE = "native_hash_probe_bloom_filter_pushdown_max_size";
     public static final String NATIVE_MAX_PAGE_PARTITIONING_BUFFER_SIZE = "native_max_page_partitioning_buffer_size";
     public static final String NATIVE_PARTITIONED_OUTPUT_EAGER_FLUSH = "native_partitioned_output_eager_flush";
@@ -90,6 +91,7 @@ public class NativeWorkerSessionPropertyProvider
     public static final String NATIVE_SPILL_PREFIXSORT_ENABLED = "native_spill_prefixsort_enabled";
     public static final String NATIVE_PREFIXSORT_NORMALIZED_KEY_MAX_BYTES = "native_prefixsort_normalized_key_max_bytes";
     public static final String NATIVE_PREFIXSORT_MIN_ROWS = "native_prefixsort_min_rows";
+    public static final String NATIVE_PREFIXSORT_MAX_STRING_PREFIX_LENGTH = "native_prefixsort_max_string_prefix_length";
     public static final String NATIVE_OP_TRACE_DIR_CREATE_CONFIG = "native_op_trace_directory_create_config";
     public static final String NATIVE_SCALED_WRITER_REBALANCE_MAX_MEMORY_USAGE_RATIO = "native_scaled_writer_rebalance_max_memory_usage_ratio";
     public static final String NATIVE_SCALED_WRITER_MAX_PARTITIONS_PER_WRITER = "native_scaled_writer_max_partitions_per_writer";
@@ -385,6 +387,15 @@ public class NativeWorkerSessionPropertyProvider
                         100L << 30,
                         !nativeExecution),
                 new PropertyMetadata<>(
+                        NATIVE_SPILL_PREFIXSORT_MAX_BYTES,
+                        "Maximum scratch memory in bytes per spill run for prefix-sort. Use 0 for no byte limit. Must be non-negative.",
+                        BIGINT,
+                        Long.class,
+                        256L << 20,
+                        !nativeExecution,
+                        value -> validateNonNegativeLong(value, NATIVE_SPILL_PREFIXSORT_MAX_BYTES),
+                        object -> object),
+                new PropertyMetadata<>(
                         NATIVE_HASH_PROBE_BLOOM_FILTER_PUSHDOWN_MAX_SIZE,
                         "Native Execution only. Maximum size in bytes of the Bloom filter that a hash join builds " +
                                 "from its build-side keys and pushes down to the probe-side table scan. 0 disables the push-down. " +
@@ -469,6 +480,15 @@ public class NativeWorkerSessionPropertyProvider
                                 "The default value (130) has been derived using micro-benchmarking.",
                         130,
                         !nativeExecution),
+                new PropertyMetadata<>(
+                        NATIVE_PREFIXSORT_MAX_STRING_PREFIX_LENGTH,
+                        "Maximum number of bytes to be stored in prefix-sort buffer for a string key (0 to 1024).",
+                        INTEGER,
+                        Integer.class,
+                        16,
+                        !nativeExecution,
+                        value -> validateIntegerRange(value, NATIVE_PREFIXSORT_MAX_STRING_PREFIX_LENGTH, 0, 1024),
+                        object -> object),
                 doubleProperty(
                         NATIVE_SCALED_WRITER_REBALANCE_MAX_MEMORY_USAGE_RATIO,
                         "The max ratio of a query used memory to its max capacity, " +

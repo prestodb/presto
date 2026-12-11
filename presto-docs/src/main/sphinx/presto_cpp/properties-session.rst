@@ -228,6 +228,15 @@ for the query.
 Native Execution only. The maximum allowed spill bytes.
 Default is 100GB.
 
+``native_spill_prefixsort_max_bytes``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``bigint``
+* **Default value:** ``268435456``
+
+Native Execution only. Maximum scratch memory in bytes per spill run for prefix-sort.
+Use ``0`` for no byte limit. Must be non-negative.
+
 ``native_max_spill_file_size``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -498,6 +507,14 @@ Use ``0`` to disable prefix-sort.
 
 Minimum number of rows to use prefix-sort.
 The default value has been derived using micro-benchmarking.
+
+``native_prefixsort_max_string_prefix_length``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``integer``
+* **Default value:** ``16``
+
+Maximum number of bytes to be stored in prefix-sort buffer for a string key.
 
 ``native_op_trace_directory_create_config``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

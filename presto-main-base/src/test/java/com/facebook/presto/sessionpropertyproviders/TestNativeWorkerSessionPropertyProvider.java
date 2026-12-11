@@ -19,8 +19,10 @@ import com.facebook.presto.sql.analyzer.FeaturesConfig;
 import org.testng.annotations.Test;
 
 import static com.facebook.presto.sessionpropertyproviders.NativeWorkerSessionPropertyProvider.NATIVE_HASH_PROBE_BLOOM_FILTER_PUSHDOWN_MAX_SIZE;
+import static com.facebook.presto.sessionpropertyproviders.NativeWorkerSessionPropertyProvider.NATIVE_PREFIXSORT_MAX_STRING_PREFIX_LENGTH;
 import static com.facebook.presto.sessionpropertyproviders.NativeWorkerSessionPropertyProvider.NATIVE_RPC_CONGESTION_ASYNC_GROWTH_MAX_WINDOW;
 import static com.facebook.presto.sessionpropertyproviders.NativeWorkerSessionPropertyProvider.NATIVE_RPC_CONGESTION_BATCH_START_WINDOW;
+import static com.facebook.presto.sessionpropertyproviders.NativeWorkerSessionPropertyProvider.NATIVE_SPILL_PREFIXSORT_MAX_BYTES;
 import static com.facebook.presto.sessionpropertyproviders.NativeWorkerSessionPropertyProvider.NATIVE_TASK_NO_PROGRESS_TIMEOUT_MS;
 import static com.facebook.presto.spi.StandardErrorCode.INVALID_SESSION_PROPERTY;
 import static org.testng.Assert.assertEquals;
@@ -95,5 +97,41 @@ public class TestNativeWorkerSessionPropertyProvider
 
         PrestoException exception = expectThrows(PrestoException.class, () -> property.decode(-1L));
         assertEquals(exception.getErrorCode(), INVALID_SESSION_PROPERTY.toErrorCode());
+    }
+
+    @Test
+    public void testSpillPrefixSortMaxBytesRegistered()
+    {
+        PropertyMetadata<?> spillMaxBytes = new NativeWorkerSessionPropertyProvider(
+                new FeaturesConfig().setNativeExecutionEnabled(true))
+                .getSessionProperties().stream()
+                .filter(metadata -> metadata.getName().equals(NATIVE_SPILL_PREFIXSORT_MAX_BYTES))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("Property is not registered"));
+        assertEquals(spillMaxBytes.getDefaultValue(), 256L << 20);
+        assertEquals(spillMaxBytes.decode(0L), 0L);
+
+        PrestoException exception = expectThrows(PrestoException.class, () -> spillMaxBytes.decode(-1L));
+        assertEquals(exception.getErrorCode(), INVALID_SESSION_PROPERTY.toErrorCode());
+    }
+
+    @Test
+    public void testPrefixSortMaxStringPrefixLengthRegistered()
+    {
+        NativeWorkerSessionPropertyProvider provider = new NativeWorkerSessionPropertyProvider(
+                new FeaturesConfig().setNativeExecutionEnabled(true));
+
+        PropertyMetadata<?> maxStringPrefix = provider.getSessionProperties().stream()
+                .filter(metadata -> metadata.getName().equals(NATIVE_PREFIXSORT_MAX_STRING_PREFIX_LENGTH))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("Property is not registered"));
+        assertEquals(maxStringPrefix.getDefaultValue(), 16);
+        assertEquals(maxStringPrefix.decode(24), 24);
+
+        PrestoException negative = expectThrows(PrestoException.class, () -> maxStringPrefix.decode(-1));
+        assertEquals(negative.getErrorCode(), INVALID_SESSION_PROPERTY.toErrorCode());
+
+        PrestoException tooLarge = expectThrows(PrestoException.class, () -> maxStringPrefix.decode(2048));
+        assertEquals(tooLarge.getErrorCode(), INVALID_SESSION_PROPERTY.toErrorCode());
     }
 }
