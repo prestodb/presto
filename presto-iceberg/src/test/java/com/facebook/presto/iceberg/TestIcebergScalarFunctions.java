@@ -15,6 +15,7 @@ package com.facebook.presto.iceberg;
 
 import com.facebook.presto.common.CatalogSchemaName;
 import com.facebook.presto.iceberg.function.IcebergBucketFunction;
+import com.facebook.presto.iceberg.function.IcebergTimeTransformFunctions;
 import com.facebook.presto.metadata.FunctionExtractor;
 import com.facebook.presto.operator.scalar.AbstractTestFunctions;
 import com.facebook.presto.sql.analyzer.FeaturesConfig;
@@ -31,6 +32,7 @@ import java.math.BigDecimal;
 import static com.facebook.presto.SessionTestUtils.TEST_SESSION;
 import static com.facebook.presto.common.type.BigintType.BIGINT;
 import static com.facebook.presto.common.type.Decimals.encodeScaledValue;
+import static com.facebook.presto.common.type.IntegerType.INTEGER;
 import static com.facebook.presto.iceberg.function.IcebergBucketFunction.Bucket.bucketLongDecimal;
 import static com.facebook.presto.iceberg.function.IcebergBucketFunction.Bucket.bucketShortDecimal;
 import static com.facebook.presto.iceberg.function.IcebergBucketFunction.bucketDate;
@@ -54,6 +56,7 @@ public class TestIcebergScalarFunctions
     {
         ImmutableList.Builder<Class<?>> functions = ImmutableList.builder();
         functions.add(IcebergBucketFunction.class)
+                .add(IcebergTimeTransformFunctions.class)
                 .add(IcebergBucketFunction.Bucket.class);
         functionAssertions.addConnectorFunctions(FunctionExtractor.extractFunctions(functions.build(),
                 new CatalogSchemaName("iceberg", "system")), "iceberg");
@@ -76,5 +79,44 @@ public class TestIcebergScalarFunctions
         functionAssertions.assertFunction(catalogSchema + ".bucket(cast('2018-04-06' as date), 9)", BIGINT, bucketDate(DateOperators.castFromSlice(utf8Slice("2018-04-06")), 9));
         functionAssertions.assertFunction(catalogSchema + ".bucket(CAST('2018-04-06 04:35:00.000' AS TIMESTAMP),10)", BIGINT, bucketTimestamp(TimestampOperators.castFromSlice(TEST_SESSION.getSqlFunctionProperties(), utf8Slice("2018-04-06 04:35:00.000")), 10));
         functionAssertions.assertFunction(catalogSchema + ".bucket(CAST('2018-04-06 04:35:00.000 GMT' AS TIMESTAMP WITH TIME ZONE), 11)", BIGINT, bucketTimestampWithTimeZone(TimestampWithTimeZoneOperators.castFromSlice(TEST_SESSION.getSqlFunctionProperties(), utf8Slice("2018-04-06 04:35:00.000 GMT")), 11));
+    }
+
+    @Test
+    public void testMonthFunction()
+    {
+        functionAssertions.assertFunction("iceberg.system.month(cast('2023-12-01' as date))", INTEGER, 647);
+        functionAssertions.assertFunction("iceberg.month(cast('2023-12-01' as date))", INTEGER, 647);
+        functionAssertions.assertFunction("iceberg.system.month(cast('2023-12-01 10:30:00' as timestamp))", INTEGER, 647);
+        functionAssertions.assertFunction("iceberg.system.month(cast('2023-12-01 10:30:00 UTC' as timestamp with time zone))", INTEGER, 647);
+    }
+
+    @Test
+    public void testYearFunction()
+    {
+        functionAssertions.assertFunction("iceberg.system.year(cast('2023-12-01' as date))", INTEGER, 53);
+        functionAssertions.assertFunction("iceberg.system.year(cast('1969-12-31' as date))", INTEGER, -1);
+        functionAssertions.assertFunction("iceberg.system.year(cast('2023-12-01 10:30:00' as timestamp))", INTEGER, 53);
+        functionAssertions.assertFunction("iceberg.system.year(cast('2023-12-01 10:30:00 UTC' as timestamp with time zone))", INTEGER, 53);
+        // 23:00 in Los Angeles on Dec 31 is already Jan 1 in UTC
+        functionAssertions.assertFunction("iceberg.system.year(cast('2023-12-31 23:00:00 America/Los_Angeles' as timestamp with time zone))", INTEGER, 54);
+    }
+
+    @Test
+    public void testDayFunction()
+    {
+        // 2023-12-01 is 19692 days after 1970-01-01
+        functionAssertions.assertFunction("iceberg.system.day(cast('2023-12-01' as date))", INTEGER, 19692);
+        functionAssertions.assertFunction("iceberg.system.day(cast('1970-01-01' as date))", INTEGER, 0);
+        functionAssertions.assertFunction("iceberg.system.day(cast('2023-12-01 10:30:00' as timestamp))", INTEGER, 19692);
+        functionAssertions.assertFunction("iceberg.system.day(cast('2023-12-01 10:30:00 UTC' as timestamp with time zone))", INTEGER, 19692);
+    }
+
+    @Test
+    public void testHourFunction()
+    {
+        // 19692 days * 24 hours + 10 = 472618
+        functionAssertions.assertFunction("iceberg.system.hour(cast('2023-12-01 10:30:00' as timestamp))", INTEGER, 472618);
+        functionAssertions.assertFunction("iceberg.system.hour(cast('2023-12-01 10:30:00 UTC' as timestamp with time zone))", INTEGER, 472618);
+        functionAssertions.assertFunction("iceberg.system.hour(cast('1970-01-01 00:00:00' as timestamp))", INTEGER, 0);
     }
 }

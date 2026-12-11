@@ -149,6 +149,7 @@ public class FunctionAndTypeManager
 {
     private static final Pattern DEFAULT_NAMESPACE_PREFIX_PATTERN = Pattern.compile("[a-z]+\\.[a-z]+");
     private static final Logger log = Logger.get(FunctionAndTypeManager.class);
+    private static final String CONNECTOR_SYSTEM_SCHEMA = "system";
     private final TransactionManager transactionManager;
     private final TableFunctionRegistry tableFunctionRegistry;
     private final BlockEncodingSerde blockEncodingSerde;
@@ -392,6 +393,10 @@ public class FunctionAndTypeManager
                 }
                 if (!name.getPrefix().isPresent()) {
                     return QualifiedObjectName.valueOf(defaultNamespace, name.getSuffix());
+                }
+                if (name.getOriginalParts().size() == 2 && functionNamespaceManagers.containsKey(name.getParts().get(0))) {
+                    // catalog-level path: 'catalog.function_name' resolves to connector system functions in 'catalog.system'
+                    return QualifiedObjectName.valueOf(name.getParts().get(0), CONNECTOR_SYSTEM_SCHEMA, name.getParts().get(1));
                 }
                 if (name.getOriginalParts().size() != 3) {
                     throw new PrestoException(FUNCTION_NOT_FOUND, format("Functions that are not temporary or builtin must be referenced by 'catalog.schema.function_name', found: %s", name));

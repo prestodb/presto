@@ -16,6 +16,7 @@ package com.facebook.presto.iceberg;
 import com.facebook.airlift.bootstrap.LifeCycleManager;
 import com.facebook.presto.hive.HiveTransactionHandle;
 import com.facebook.presto.iceberg.function.IcebergBucketFunction;
+import com.facebook.presto.iceberg.function.IcebergTimeTransformFunctions;
 import com.facebook.presto.iceberg.function.changelog.ApplyChangelogFunction;
 import com.facebook.presto.iceberg.transaction.IcebergTransactionManager;
 import com.facebook.presto.iceberg.transaction.IcebergTransactionMetadata;
@@ -257,6 +258,7 @@ public class IcebergConnector
         return ImmutableSet.<Class<?>>builder()
                 .add(ApplyChangelogFunction.class)
                 .add(IcebergBucketFunction.class)
+                .add(IcebergTimeTransformFunctions.class)
                 .add(IcebergBucketFunction.Bucket.class)
                 .build();
     }
