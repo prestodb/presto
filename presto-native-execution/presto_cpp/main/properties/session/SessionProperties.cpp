@@ -672,6 +672,14 @@ SessionProperties::SessionProperties() {
       std::to_string(c.prefixSortMinRows()));
 
   addSessionProperty(
+      kPrefixSortMaxStringPrefixLength,
+      "Maximum number of bytes to be stored in prefix-sort buffer for a string key.",
+      INTEGER(),
+      false,
+      QueryConfig::kPrefixSortMaxStringPrefixLength,
+      fmt::to_string(c.prefixSortMaxStringPrefixLength()));
+
+  addSessionProperty(
       kScaleWriterRebalanceMaxMemoryUsageRatio,
       "The max ratio of a query used memory to its max capacity, "
       "and the scale writer exchange stops scaling writer processing if the query's current "

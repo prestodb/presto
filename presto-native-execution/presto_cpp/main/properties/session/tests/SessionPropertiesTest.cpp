@@ -166,6 +166,8 @@ TEST_F(SessionPropertiesTest, validateMapping) {
        core::QueryConfig::kPrefixSortNormalizedKeyMaxBytes},
       {SessionProperties::kPrefixSortMinRows,
        core::QueryConfig::kPrefixSortMinRows},
+      {SessionProperties::kPrefixSortMaxStringPrefixLength,
+       core::QueryConfig::kPrefixSortMaxStringPrefixLength},
       {SessionProperties::kScaleWriterRebalanceMaxMemoryUsageRatio,
        core::QueryConfig::kScaleWriterRebalanceMaxMemoryUsageRatio},
       {SessionProperties::kScaleWriterMaxPartitionsPerWriter,

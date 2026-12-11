@@ -91,6 +91,7 @@ public class NativeWorkerSessionPropertyProvider
     public static final String NATIVE_SPILL_PREFIXSORT_ENABLED = "native_spill_prefixsort_enabled";
     public static final String NATIVE_PREFIXSORT_NORMALIZED_KEY_MAX_BYTES = "native_prefixsort_normalized_key_max_bytes";
     public static final String NATIVE_PREFIXSORT_MIN_ROWS = "native_prefixsort_min_rows";
+    public static final String NATIVE_PREFIXSORT_MAX_STRING_PREFIX_LENGTH = "native_prefixsort_max_string_prefix_length";
     public static final String NATIVE_OP_TRACE_DIR_CREATE_CONFIG = "native_op_trace_directory_create_config";
     public static final String NATIVE_SCALED_WRITER_REBALANCE_MAX_MEMORY_USAGE_RATIO = "native_scaled_writer_rebalance_max_memory_usage_ratio";
     public static final String NATIVE_SCALED_WRITER_MAX_PARTITIONS_PER_WRITER = "native_scaled_writer_max_partitions_per_writer";
@@ -479,6 +480,15 @@ public class NativeWorkerSessionPropertyProvider
                                 "The default value (130) has been derived using micro-benchmarking.",
                         130,
                         !nativeExecution),
+                new PropertyMetadata<>(
+                        NATIVE_PREFIXSORT_MAX_STRING_PREFIX_LENGTH,
+                        "Maximum number of bytes to be stored in prefix-sort buffer for a string key (0 to 1024).",
+                        INTEGER,
+                        Integer.class,
+                        16,
+                        !nativeExecution,
+                        value -> validateIntegerRange(value, NATIVE_PREFIXSORT_MAX_STRING_PREFIX_LENGTH, 0, 1024),
+                        object -> object),
                 doubleProperty(
                         NATIVE_SCALED_WRITER_REBALANCE_MAX_MEMORY_USAGE_RATIO,
                         "The max ratio of a query used memory to its max capacity, " +

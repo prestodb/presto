@@ -374,6 +374,10 @@ class SessionProperties : public SessionPropertiesProvider {
   static constexpr const char* kPrefixSortMinRows =
       "native_prefixsort_min_rows";
 
+  /// Maximum number of bytes to store in prefix-sort buffer for a string key.
+  static constexpr const char* kPrefixSortMaxStringPrefixLength =
+      "native_prefixsort_max_string_prefix_length";
+
   /// The compression algorithm type to compress the shuffle.
   static constexpr const char* kShuffleCompressionCodec =
       "exchange_compression_codec";

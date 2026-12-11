@@ -508,6 +508,14 @@ Use ``0`` to disable prefix-sort.
 Minimum number of rows to use prefix-sort.
 The default value has been derived using micro-benchmarking.
 
+``native_prefixsort_max_string_prefix_length``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``integer``
+* **Default value:** ``16``
+
+Maximum number of bytes to be stored in prefix-sort buffer for a string key.
+
 ``native_op_trace_directory_create_config``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
