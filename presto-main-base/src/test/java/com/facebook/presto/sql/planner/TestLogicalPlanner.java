@@ -329,7 +329,7 @@ public class TestLogicalPlanner
                                 ImmutableMap.of("final_sum", functionCall("sum", ImmutableList.of("partial_sum"))),
                                 FINAL,
                                 exchange(LOCAL, GATHER,
-                                        exchange(REMOTE_STREAMING, REPARTITION,
+                                        exchange(REMOTE_STREAMING, GATHER,
                                                 aggregation(
                                                         ImmutableMap.of("partial_sum", functionCall("sum", ImmutableList.of("totalprice"))),
                                                         PARTIAL,
