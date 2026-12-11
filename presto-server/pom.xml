@@ -53,6 +53,64 @@
 
     <profiles>
         <profile>
+            <id>zstd-archive</id>
+            <activation>
+                <property>
+                    <name>presto.zstd.archive</name>
+                </property>
+            </activation>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.codehaus.mojo</groupId>
+                        <artifactId>exec-maven-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>compress-zstd-archive</id>
+                                <phase>package</phase>
+                                <goals>
+                                    <goal>exec</goal>
+                                </goals>
+                                <configuration>
+                                    <executable>sh</executable>
+                                    <arguments>
+                                        <argument>-c</argument>
+                                        <argument>archive=${project.build.directory}/${project.artifactId}-${project.version}
+gzip -dc "$archive.tar.gz" > "$archive.tar" || exit 1
+zstd --ultra -22 -f "$archive.tar" -o "$archive.tar.zst"
+status=$?
+rm -f "$archive.tar"
+exit $status</argument>
+                                    </arguments>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.codehaus.mojo</groupId>
+                        <artifactId>build-helper-maven-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>attach-zstd-archive</id>
+                                <phase>package</phase>
+                                <goals>
+                                    <goal>attach-artifact</goal>
+                                </goals>
+                                <configuration>
+                                    <artifacts>
+                                        <artifact>
+                                            <file>${project.build.directory}/${project.artifactId}-${project.version}.tar.zst</file>
+                                            <type>tar.zst</type>
+                                        </artifact>
+                                    </artifacts>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+        <profile>
             <id>deploy-to-ossrh</id>
             <properties>
                 <!-- takari-lifecycle-plugin is added by the provisio plugin.  During deployment to Sonatype, it should be disabled because this project
