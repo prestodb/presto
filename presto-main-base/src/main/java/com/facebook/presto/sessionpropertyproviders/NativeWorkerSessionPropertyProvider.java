@@ -36,6 +36,7 @@ import static java.util.Objects.requireNonNull;
 public class NativeWorkerSessionPropertyProvider
         implements WorkerSessionPropertyProvider
 {
+    public static final String NATIVE_CUDF_ENABLED = "native_cudf_enabled";
     public static final String NATIVE_CUDF_EXCHANGE_ENABLED = "native_cudf_exchange_enabled";
     public static final String NATIVE_TASK_NO_PROGRESS_TIMEOUT_MS = "native_task_no_progress_timeout_ms";
     public static final String NATIVE_SIMPLIFIED_EXPRESSION_EVALUATION_ENABLED = "native_simplified_expression_evaluation_enabled";
@@ -130,6 +131,13 @@ public class NativeWorkerSessionPropertyProvider
     {
         boolean nativeExecution = requireNonNull(featuresConfig, "featuresConfig is null").isNativeExecutionEnabled();
         sessionProperties = ImmutableList.of(
+                booleanProperty(
+                        NATIVE_CUDF_ENABLED,
+                        "Native Execution only. Whether this query may run on the GPU. The effective default is the worker's: on where " +
+                                "cuDF is registered, off elsewhere. Leaving it unset is therefore different from setting it true, which " +
+                                "fails the query on a worker without cuDF.",
+                        false,
+                        !nativeExecution),
                 booleanProperty(
                         NATIVE_CUDF_EXCHANGE_ENABLED,
                         "Native Execution only. Whether this query's worker-to-worker exchanges may use the cuDF UCX transport. The effective " +

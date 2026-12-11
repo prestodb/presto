@@ -47,6 +47,7 @@ TEST_F(SessionPropertiesTest, validateMapping) {
        SessionProperties::kTaskNoProgressTimeoutMs},
       {SessionProperties::kBroadcastFileDescriptorEnabled,
        SessionProperties::kBroadcastFileDescriptorEnabled},
+      {SessionProperties::kCudfEnabled, SessionProperties::kCudfEnabledConfig},
       {SessionProperties::kCudfExchangeEnabled,
        SessionProperties::kCudfExchangeEnabledConfig},
       {SessionProperties::kExprEvalSimplified,
