@@ -18,6 +18,7 @@
 #include <proxygen/lib/http/connpool/SessionPool.h>
 #include <proxygen/lib/http/session/HTTPUpstreamSession.h>
 #include <velox/common/memory/MemoryPool.h>
+#include <functional>
 #include "presto_cpp/main/http/HttpClientOptions.h" // @manual
 #include "presto_cpp/main/http/HttpConstants.h"
 #include "presto_cpp/main/http/JwtOptions.h" // @manual
@@ -215,6 +216,24 @@ class HttpClient : public std::enable_shared_from_this<HttpClient> {
   std::unique_ptr<proxygen::SessionPool> sessionPoolHolder_;
 };
 
+/// Adds credentials to an internal (in-cluster) request, for example a token
+/// header. A deployment installs one with setInternalRequestSigner to
+/// authenticate the requests that nodes send each other.
+using InternalRequestSigner = std::function<void(proxygen::HTTPMessage&)>;
+
+/// Installs the signer applied to the requests a worker sends to other nodes
+/// of its cluster: every request sent with RequestBuilder::send (exchange), in
+/// addition to the JWT, and the announcements and heartbeats that
+/// PeriodicServiceInventoryManager sends. Requests to services outside the
+/// cluster, such as remote function servers, are not signed. Install it during
+/// startup, before internal requests are sent. nullptr removes it. A request
+/// whose signing throws is not sent.
+void setInternalRequestSigner(InternalRequestSigner signer);
+
+/// Applies the signer installed with setInternalRequestSigner, if any, to
+/// 'request'. Throws what the signer throws.
+void signInternalRequest(proxygen::HTTPMessage& request);
+
 class RequestBuilder {
  public:
   RequestBuilder() {}
@@ -277,12 +296,11 @@ class RequestBuilder {
     return std::move(*this);
   }
 
+  /// Adds the internal JWT if configured and applies the internal request
+  /// signer, if one is installed, then sends the request. If the signer
+  /// throws, returns a failed future without sending.
   folly::SemiFuture<std::unique_ptr<HttpResponse>>
-  send(HttpClient* client, const std::string& body = "", int64_t delayMs = 0) {
-    addJwtIfConfigured();
-    header(proxygen::HTTP_HEADER_CONTENT_LENGTH, std::to_string(body.size()));
-    return client->sendRequest(headers_, body, delayMs);
-  }
+  send(HttpClient* client, const std::string& body = "", int64_t delayMs = 0);
 
  private:
   void addJwtIfConfigured();
