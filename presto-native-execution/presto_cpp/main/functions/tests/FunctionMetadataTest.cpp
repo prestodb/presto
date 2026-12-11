@@ -99,6 +99,10 @@ class AtTimezoneSpecialForm : public exec::FunctionCallToSpecialForm {
     return exec::VectorFunctionMetadata{};
   }
 
+  exec::SpecialFormSignatures signatures() const override {
+    return {};
+  }
+
  private:
   const bool ignoreTimeZoneLabel_;
 };

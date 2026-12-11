@@ -428,8 +428,12 @@ class TaskManagerTest : public exec::test::OperatorTestBase,
       protocol::TaskId outputTaskId = "output.0.0.1.0") {
     auto planFragment =
         exec::test::PlanBuilder()
-            .exchange(outputType, GetParam())
-            .partitionedOutput({}, 1, /*outputLayout=*/{}, GetParam())
+            .exchange(outputType, core::ShuffleOptions{.serdeKind = GetParam()})
+            .partitionedOutput(
+                {},
+                1,
+                /*outputLayout=*/{},
+                core::ShuffleOptions{.serdeKind = GetParam()})
             .planFragment();
 
     protocol::TaskUpdateRequest updateRequest;
@@ -508,7 +512,11 @@ class TaskManagerTest : public exec::test::OperatorTestBase,
             .tableScan(rowType_)
             .project({"c0 % 5"})
             .partialAggregation({"p0"}, {"count(1)"})
-            .partitionedOutput({"p0"}, numPartitions, {"p0", "a0"}, GetParam())
+            .partitionedOutput(
+                {"p0"},
+                numPartitions,
+                {"p0", "a0"},
+                core::ShuffleOptions{.serdeKind = GetParam()})
             .planFragment();
 
     TaskIdGenerator taskIdGenerator(queryId);
@@ -539,10 +547,14 @@ class TaskManagerTest : public exec::test::OperatorTestBase,
                 {exec::test::PlanBuilder(planNodeIdGenerator)
                      .exchange(
                          partialAggPlanFragment.planNode->outputType(),
-                         GetParam())
+                         core::ShuffleOptions{.serdeKind = GetParam()})
                      .planNode()})
             .finalAggregation({"p0"}, {"count(a0)"}, {{BIGINT()}})
-            .partitionedOutput({}, 1, {"p0", "a0"}, GetParam())
+            .partitionedOutput(
+                {},
+                1,
+                {"p0", "a0"},
+                core::ShuffleOptions{.serdeKind = GetParam()})
             .planFragment();
 
     std::vector<std::string> finalAggTasks;
@@ -745,7 +757,11 @@ TEST_P(TaskManagerTest, tableScanAllSplitsAtOnce) {
   auto planFragment = exec::test::PlanBuilder()
                           .tableScan(rowType_)
                           .filter("c0 % 5 = 0")
-                          .partitionedOutput({}, 1, {"c0", "c1"}, GetParam())
+                          .partitionedOutput(
+                              {},
+                              1,
+                              {"c0", "c1"},
+                              core::ShuffleOptions{.serdeKind = GetParam()})
                           .planFragment();
 
   long splitSequenceId{0};
@@ -774,7 +790,11 @@ TEST_P(TaskManagerTest, addSplitsWithSameSourceNode) {
       exec::test::PlanBuilder()
           .tableScan(rowType_)
           .filter("c0 % 5 = 0")
-          .partitionedOutput({}, 1, {"c0", "c1"}, GetParam())
+          .partitionedOutput(
+              {},
+              1,
+              {"c0", "c1"},
+              core::ShuffleOptions{.serdeKind = GetParam()})
           .planFragment();
 
   protocol::TaskUpdateRequest updateRequest;
@@ -805,11 +825,13 @@ TEST_P(TaskManagerTest, fecthFromFinishedTask) {
   }
   duckDbQueryRunner_.createTable("tmp", vectors);
 
-  auto planFragment = exec::test::PlanBuilder()
-                          .tableScan(rowType_)
-                          .filter("c0 % 5 = 0")
-                          .partitionedOutputArbitrary({"c0", "c1"}, GetParam())
-                          .planFragment();
+  auto planFragment =
+      exec::test::PlanBuilder()
+          .tableScan(rowType_)
+          .filter("c0 % 5 = 0")
+          .partitionedOutputArbitrary(
+              {"c0", "c1"}, core::ShuffleOptions{.serdeKind = GetParam()})
+          .planFragment();
 
   const protocol::TaskId taskId = "scan.0.0.1.0";
   long splitSequenceId{0};
@@ -860,10 +882,12 @@ DEBUG_ONLY_TEST_P(TaskManagerTest, fecthFromArbitraryOutput) {
           }));
 
   const std::vector<RowVectorPtr> batches = makeVectors(1, 1'000);
-  auto planFragment = exec::test::PlanBuilder()
-                          .values(batches)
-                          .partitionedOutputArbitrary({"c0", "c1"}, GetParam())
-                          .planFragment();
+  auto planFragment =
+      exec::test::PlanBuilder()
+          .values(batches)
+          .partitionedOutputArbitrary(
+              {"c0", "c1"}, core::ShuffleOptions{.serdeKind = GetParam()})
+          .planFragment();
   const protocol::TaskId taskId = "source.0.0.1.0";
   const auto taskInfo = createOrUpdateTask(taskId, {}, planFragment);
 
@@ -927,7 +951,11 @@ TEST_P(TaskManagerTest, abandonedTaskIgnoresSystemClockSteps) {
   const auto planFragment =
       exec::test::PlanBuilder()
           .tableScan(rowType_)
-          .partitionedOutput({}, 1, {"c0", "c1"}, GetParam())
+          .partitionedOutput(
+              {},
+              1,
+              {"c0", "c1"},
+              core::ShuffleOptions{.serdeKind = GetParam()})
           .planFragment();
 
   // Without 'no more splits' the task keeps running.
@@ -974,7 +1002,11 @@ TEST_P(TaskManagerTest, elapsedTimeIgnoresSystemClockSteps) {
   const auto planFragment =
       exec::test::PlanBuilder()
           .tableScan(rowType_)
-          .partitionedOutput({}, 1, {"c0", "c1"}, GetParam())
+          .partitionedOutput(
+              {},
+              1,
+              {"c0", "c1"},
+              core::ShuffleOptions{.serdeKind = GetParam()})
           .planFragment();
 
   const folly::stop_watch<std::chrono::milliseconds> watch;
@@ -1022,7 +1054,11 @@ TEST_P(TaskManagerTest, taskCleanupWithPendingResultData) {
   auto planFragment = exec::test::PlanBuilder()
                           .tableScan(rowType_)
                           .filter("c0 % 5 = 0")
-                          .partitionedOutput({}, 1, {"c0", "c1"}, GetParam())
+                          .partitionedOutput(
+                              {},
+                              1,
+                              {"c0", "c1"},
+                              core::ShuffleOptions{.serdeKind = GetParam()})
                           .planFragment();
 
   long splitSequenceId{0};
@@ -1076,7 +1112,11 @@ TEST_P(TaskManagerTest, queuedEmptyGroupedExecutionTask) {
                           .tableScan(rowType_)
                           .capturePlanNodeId(scanNodeId)
                           .filter("c0 % 5 = 1")
-                          .partitionedOutput({}, 1, {"c0", "c1"}, GetParam())
+                          .partitionedOutput(
+                              {},
+                              1,
+                              {"c0", "c1"},
+                              core::ShuffleOptions{.serdeKind = GetParam()})
                           .planFragment();
   planFragment.executionStrategy = core::ExecutionStrategy::kGrouped;
   planFragment.groupedExecutionLeafNodeIds.emplace(scanNodeId);
@@ -1130,14 +1170,22 @@ TEST_P(TaskManagerTest, queuedTaskAbortDoesNotBlockSiblings) {
   auto planFragment1 = exec::test::PlanBuilder()
                            .tableScan(rowType_)
                            .capturePlanNodeId(scanNodeId1)
-                           .partitionedOutput({}, 1, {"c0", "c1"}, GetParam())
+                           .partitionedOutput(
+                               {},
+                               1,
+                               {"c0", "c1"},
+                               core::ShuffleOptions{.serdeKind = GetParam()})
                            .planFragment();
 
   core::PlanNodeId scanNodeId2;
   auto planFragment2 = exec::test::PlanBuilder()
                            .tableScan(rowType_)
                            .capturePlanNodeId(scanNodeId2)
-                           .partitionedOutput({}, 1, {"c0", "c1"}, GetParam())
+                           .partitionedOutput(
+                               {},
+                               1,
+                               {"c0", "c1"},
+                               core::ShuffleOptions{.serdeKind = GetParam()})
                            .planFragment();
 
   // Mark server as overloaded so tasks get queued instead of started.
@@ -1213,7 +1261,11 @@ TEST_P(TaskManagerTest, tableScanOneSplitAtATime) {
   auto planFragment = exec::test::PlanBuilder()
                           .tableScan(rowType_)
                           .filter("c0 % 5 = 1")
-                          .partitionedOutput({}, 1, {"c0", "c1"}, GetParam())
+                          .partitionedOutput(
+                              {},
+                              1,
+                              {"c0", "c1"},
+                              core::ShuffleOptions{.serdeKind = GetParam()})
                           .planFragment();
 
   protocol::TaskId taskId = "scan.0.0.1.0";
@@ -1249,7 +1301,11 @@ TEST_P(TaskManagerTest, tableScanMultipleTasks) {
   auto planFragment = exec::test::PlanBuilder()
                           .tableScan(rowType_)
                           .filter("c0 % 5 = 1")
-                          .partitionedOutput({}, 1, {"c0", "c1"}, GetParam())
+                          .partitionedOutput(
+                              {},
+                              1,
+                              {"c0", "c1"},
+                              core::ShuffleOptions{.serdeKind = GetParam()})
                           .planFragment();
 
   TaskIdGenerator taskIdGenerator("scan");
@@ -1295,12 +1351,15 @@ TEST_P(TaskManagerTest, distributedSort) {
   duckDbQueryRunner_.createTable("tmp", vectors);
 
   // Create partial sort tasks.
-  auto partialSortPlan =
-      exec::test::PlanBuilder()
-          .tableScan(rowType_)
-          .orderBy({"c0"}, true)
-          .partitionedOutput({}, 1, /*outputLayout=*/{}, GetParam())
-          .planFragment();
+  auto partialSortPlan = exec::test::PlanBuilder()
+                             .tableScan(rowType_)
+                             .orderBy({"c0"}, true)
+                             .partitionedOutput(
+                                 {},
+                                 1,
+                                 /*outputLayout=*/{},
+                                 core::ShuffleOptions{.serdeKind = GetParam()})
+                             .planFragment();
 
   TaskIdGenerator taskIdGenerator("distributed-sort");
 
@@ -1320,8 +1379,13 @@ TEST_P(TaskManagerTest, distributedSort) {
   // Create final sort task.
   auto finalSortPlan =
       exec::test::PlanBuilder()
-          .mergeExchange(rowType_, {"c0"}, GetParam())
-          .partitionedOutput({}, 1, /*outputLayout=*/{}, GetParam())
+          .mergeExchange(
+              rowType_, {"c0"}, core::ShuffleOptions{.serdeKind = GetParam()})
+          .partitionedOutput(
+              {},
+              1,
+              /*outputLayout=*/{},
+              core::ShuffleOptions{.serdeKind = GetParam()})
           .planFragment();
 
   protocol::TaskUpdateRequest updateRequest;
@@ -1408,7 +1472,11 @@ TEST_P(TaskManagerTest, outOfOrderRequests) {
   auto planFragment = exec::test::PlanBuilder()
                           .values(vectors)
                           .filter("c0 % 5 = 0")
-                          .partitionedOutput({}, 1, {"c0", "c1"}, GetParam())
+                          .partitionedOutput(
+                              {},
+                              1,
+                              {"c0", "c1"},
+                              core::ShuffleOptions{.serdeKind = GetParam()})
                           .planFragment();
 
   protocol::TaskId taskId = "scan.0.0.1.0";
@@ -1572,7 +1640,11 @@ TEST_P(TaskManagerTest, getDataOnAbortedTask) {
   auto planFragment = exec::test::PlanBuilder()
                           .tableScan(rowType_)
                           .filter("c0 % 5 = 0")
-                          .partitionedOutput({}, 1, {"c0", "c1"}, GetParam())
+                          .partitionedOutput(
+                              {},
+                              1,
+                              {"c0", "c1"},
+                              core::ShuffleOptions{.serdeKind = GetParam()})
                           .planFragment();
 
   int token = 123;
@@ -1642,7 +1714,8 @@ TEST_P(TaskManagerTest, deleteTaskDropTaskOnDeleteDropsTask) {
   const auto planFragment =
       exec::test::PlanBuilder()
           .values(batches)
-          .partitionedOutputArbitrary({"c0", "c1"}, GetParam())
+          .partitionedOutputArbitrary(
+              {"c0", "c1"}, core::ShuffleOptions{.serdeKind = GetParam()})
           .planFragment();
 
   // Default: the aborted task is retained for cleanOldTasks() to reclaim.
@@ -1676,7 +1749,8 @@ TEST_P(TaskManagerTest, deleteTaskDropTaskOnDeleteUrlParam) {
   const auto planFragment =
       exec::test::PlanBuilder()
           .values(batches)
-          .partitionedOutputArbitrary({"c0", "c1"}, GetParam())
+          .partitionedOutputArbitrary(
+              {"c0", "c1"}, core::ShuffleOptions{.serdeKind = GetParam()})
           .planFragment();
 
   // Sapphire Velox's DELETE carries 'dropTaskOnDelete'; TaskResource must
@@ -1732,7 +1806,8 @@ DEBUG_ONLY_TEST_P(TaskManagerTest, dropTaskOnDeleteWithBlockedDriver) {
   const auto planFragment =
       exec::test::PlanBuilder()
           .values(batches)
-          .partitionedOutputArbitrary({"c0", "c1"}, GetParam())
+          .partitionedOutputArbitrary(
+              {"c0", "c1"}, core::ShuffleOptions{.serdeKind = GetParam()})
           .planFragment();
   const protocol::TaskId taskId = "eager-cleanup-blocked.0.0.0.0";
   createOrUpdateTask(taskId, {}, planFragment);
@@ -1806,7 +1881,8 @@ DEBUG_ONLY_TEST_P(TaskManagerTest, syncTerminateTimesOutForBlockedDriver) {
   const auto planFragment =
       exec::test::PlanBuilder()
           .values(makeVectors(1, 1'000))
-          .partitionedOutputArbitrary({"c0", "c1"}, GetParam())
+          .partitionedOutputArbitrary(
+              {"c0", "c1"}, core::ShuffleOptions{.serdeKind = GetParam()})
           .planFragment();
   const protocol::TaskId taskId = "eager-cleanup-timeout.0.0.0.0";
   createOrUpdateTask(taskId, {}, planFragment);
@@ -1863,7 +1939,11 @@ TEST_P(TaskManagerTest, testCumulativeMemory) {
   const auto planFragment =
       exec::test::PlanBuilder()
           .values(batches)
-          .partitionedOutput({}, 1, /*outputLayout=*/{}, GetParam())
+          .partitionedOutput(
+              {},
+              1,
+              /*outputLayout=*/{},
+              core::ShuffleOptions{.serdeKind = GetParam()})
           .planFragment();
   auto queryCtx = core::QueryCtx::create(driverExecutor_.get());
   const protocol::TaskId taskId = "scan.0.0.1.0";
@@ -1961,23 +2041,26 @@ TEST_P(TaskManagerTest, checkBatchSplits) {
   core::PlanNodeId probeId;
   core::PlanNodeId buildId;
   auto planNodeIdGenerator = std::make_shared<core::PlanNodeIdGenerator>();
-  auto planFragment =
-      exec::test::PlanBuilder(planNodeIdGenerator)
-          .tableScan(rowType_)
-          .capturePlanNodeId(probeId)
-          .hashJoin(
-              {"c0"},
-              {"u_c0"},
-              exec::test::PlanBuilder(planNodeIdGenerator)
-                  .tableScan(rowType_)
-                  .capturePlanNodeId(buildId)
-                  .project({"c0 as u_c0", "c1 as u_c1"})
-                  .planNode(),
-              "",
-              {"u_c0", "u_c1"})
-          .singleAggregation({}, {"count(1)"})
-          .partitionedOutput({}, 1, /*outputLayout=*/{}, GetParam())
-          .planFragment();
+  auto planFragment = exec::test::PlanBuilder(planNodeIdGenerator)
+                          .tableScan(rowType_)
+                          .capturePlanNodeId(probeId)
+                          .hashJoin(
+                              {"c0"},
+                              {"u_c0"},
+                              exec::test::PlanBuilder(planNodeIdGenerator)
+                                  .tableScan(rowType_)
+                                  .capturePlanNodeId(buildId)
+                                  .project({"c0 as u_c0", "c1 as u_c1"})
+                                  .planNode(),
+                              "",
+                              {"u_c0", "u_c1"})
+                          .singleAggregation({}, {"count(1)"})
+                          .partitionedOutput(
+                              {},
+                              1,
+                              /*outputLayout=*/{},
+                              core::ShuffleOptions{.serdeKind = GetParam()})
+                          .planFragment();
 
   // No splits.
   auto queryCtx =
@@ -2084,7 +2167,11 @@ TEST_P(TaskManagerTest, summarize) {
   auto planFragment = exec::test::PlanBuilder()
                           .tableScan(rowType_)
                           .filter("c0 % 5 = 1")
-                          .partitionedOutput({}, 1, {"c0", "c1"}, GetParam())
+                          .partitionedOutput(
+                              {},
+                              1,
+                              {"c0", "c1"},
+                              core::ShuffleOptions{.serdeKind = GetParam()})
                           .planFragment();
 
   protocol::TaskId taskId = "scan.0.0.1.0";
