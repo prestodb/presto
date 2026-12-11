@@ -78,6 +78,7 @@ import com.facebook.presto.spi.security.PrestoPrincipal;
 import com.facebook.presto.spi.security.Privilege;
 import com.facebook.presto.spi.security.RoleGrant;
 import com.facebook.presto.spi.statistics.ComputedStatistics;
+import com.facebook.presto.spi.statistics.PartitionColumnBounds;
 import com.facebook.presto.spi.statistics.TableStatistics;
 import com.facebook.presto.spi.statistics.TableStatisticsMetadata;
 import com.facebook.presto.sql.analyzer.FeaturesConfig;
@@ -600,6 +601,25 @@ public class MetadataManager
             }
             throw e;
         }
+    }
+
+    @Override
+    public Optional<Map<ColumnHandle, PartitionColumnBounds>> getPartitionColumnBounds(
+            Session session,
+            TableHandle tableHandle,
+            List<ColumnHandle> columnHandles,
+            Constraint<ColumnHandle> constraint,
+            boolean requireNonEmpty)
+    {
+        ConnectorId connectorId = tableHandle.getConnectorId();
+        ConnectorMetadata metadata = getMetadata(session, connectorId);
+        return metadata.getPartitionColumnBounds(
+                session.toConnectorSession(connectorId),
+                tableHandle.getConnectorHandle(),
+                tableHandle.getLayout(),
+                columnHandles,
+                constraint,
+                requireNonEmpty);
     }
 
     @Override

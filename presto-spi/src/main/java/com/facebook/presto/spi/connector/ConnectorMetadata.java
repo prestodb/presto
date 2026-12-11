@@ -51,6 +51,7 @@ import com.facebook.presto.spi.security.PrestoPrincipal;
 import com.facebook.presto.spi.security.Privilege;
 import com.facebook.presto.spi.security.RoleGrant;
 import com.facebook.presto.spi.statistics.ComputedStatistics;
+import com.facebook.presto.spi.statistics.PartitionColumnBounds;
 import com.facebook.presto.spi.statistics.TableStatistics;
 import com.facebook.presto.spi.statistics.TableStatisticsMetadata;
 import io.airlift.slice.Slice;
@@ -318,6 +319,33 @@ public interface ConnectorMetadata
     default TableStatistics getTableStatistics(ConnectorSession session, ConnectorTableHandle tableHandle, Optional<ConnectorTableLayoutHandle> tableLayoutHandle, List<ColumnHandle> columnHandles, Constraint<ColumnHandle> constraint)
     {
         return TableStatistics.empty();
+    }
+
+    /**
+     * Optionally returns exact partition-key extrema ({@code MIN} and/or {@code MAX}) for the
+     * requested partition columns without requiring the engine to materialize all discrete
+     * partitions.
+     *
+     * <p>Implementations must return {@link Optional#empty()} when any requested column is not
+     * a partition column, when the layout or constraint contains non-partition filters that
+     * could exclude rows within a partition, when {@code requireNonEmpty} is {@code true}
+     * and the connector cannot verify that the partition(s) holding the returned extrema
+     * contain live rows, or when the backend cannot guarantee that all matching partitions
+     * satisfy the connector's partition-value validation semantics.
+     *
+     * <p>For connectors whose {@link ConnectorTableHandle} pins a snapshot, bounds reflect that
+     * snapshot; for non-transactional metastores (such as Hive HMS), bounds provide the same
+     * point-in-time consistency as {@code MetadataQueryOptimizer}'s existing partition lookup.
+     */
+    default Optional<Map<ColumnHandle, PartitionColumnBounds>> getPartitionColumnBounds(
+            ConnectorSession session,
+            ConnectorTableHandle tableHandle,
+            Optional<ConnectorTableLayoutHandle> tableLayoutHandle,
+            List<ColumnHandle> columnHandles,
+            Constraint<ColumnHandle> constraint,
+            boolean requireNonEmpty)
+    {
+        return Optional.empty();
     }
 
     /**
