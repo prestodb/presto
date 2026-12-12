@@ -18,6 +18,8 @@
 #include "presto_cpp/main/common/tests/test_json.h"
 #include "presto_cpp/main/functions/FunctionMetadata.h"
 #include "presto_cpp/main/functions/ScalarFunctionRegistration.h"
+#include "presto_cpp/main/tvf/spi/ScalarArgument.h"
+#include "presto_cpp/main/tvf/spi/TableFunction.h"
 #include "presto_cpp/main/types/tests/TestUtils.h"
 #include "velox/expression/FunctionCallToSpecialForm.h"
 #include "velox/expression/SpecialFormRegistry.h"
@@ -408,4 +410,38 @@ TEST_F(FunctionMetadataTest, nonExistentCatalog) {
   // When no functions match, it returns a null JSON value or empty object
   // The default json() constructor creates a null value
   ASSERT_TRUE(metadata.is_null() || (metadata.is_object() && metadata.empty()));
+}
+
+// Types sent to the coordinator must be Presto type signatures. Velox
+// Type::toString() prints ROW<a:BIGINT>, which the coordinator cannot parse.
+TEST_F(FunctionMetadataTest, tableFunctionComplexTypeSignatures) {
+  const auto rowType = ROW({"a", "b"}, {BIGINT(), VARCHAR()});
+  const auto arrayOfRowType = ARRAY(ROW({"c"}, {DOUBLE()}));
+
+  tvf::TableArgumentSpecList arguments;
+  arguments.push_back(
+      std::make_shared<tvf::ScalarArgumentSpecification>(
+          "ROW_ARG", rowType, /*required=*/true));
+  auto returnSpec =
+      std::make_shared<tvf::DescribedTableReturnTypeSpecification>(
+          std::make_shared<const tvf::Descriptor>(
+              std::vector<std::string>{"r", "s"},
+              std::vector<TypePtr>{rowType, arrayOfRowType}));
+  const std::string name = "presto.default.row_type_signature_tvf";
+  tvf::registerTableFunction(
+      name, arguments, returnSpec, [](const auto&) { return nullptr; });
+
+  const auto metadata = getTableValuedFunctionsMetadata();
+  ASSERT_TRUE(metadata.contains("row_type_signature_tvf"));
+  const auto text = metadata["row_type_signature_tvf"].dump();
+
+  // Scalar argument type.
+  EXPECT_NE(
+      text.find("\"type\":\"row(a bigint,b varchar)\""), std::string::npos)
+      << text;
+  // Described return type fields, including a nested complex type.
+  EXPECT_NE(text.find("row(a bigint,b varchar)"), std::string::npos) << text;
+  EXPECT_NE(text.find("array(row(c double))"), std::string::npos) << text;
+  EXPECT_EQ(text.find("ROW<"), std::string::npos) << text;
+  EXPECT_EQ(text.find("ARRAY<"), std::string::npos) << text;
 }

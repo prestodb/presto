@@ -16,6 +16,7 @@ target_link_libraries(
   presto_common
   presto_tvf_spi
   presto_types
+  presto_velox_to_presto_expr
   velox
   velox_async_rpc_function_registry
 )

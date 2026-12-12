@@ -19,6 +19,7 @@
 #include "presto_cpp/main/tvf/spi/TableFunction.h"
 #include "presto_cpp/main/types/PrestoToVeloxExpr.h"
 #include "presto_cpp/main/types/TypeParser.h"
+#include "presto_cpp/main/types/VeloxToPrestoExpr.h"
 #include "presto_cpp/presto_protocol/core/presto_protocol_core.h"
 #include "velox/exec/Aggregate.h"
 #include "velox/exec/WindowFunction.h"
@@ -397,7 +398,8 @@ protocol::Descriptor buildDescriptor(const Descriptor& descriptor) {
   std::vector<protocol::Field> fields;
   for (int i = 0; i < names.size(); i++) {
     std::shared_ptr<std::string> type = (i < types.size())
-        ? std::make_shared<std::string>(types.at(i)->toString())
+        ? std::make_shared<std::string>(
+              expression::getTypeSignature(types.at(i)))
         : nullptr;
     fields.emplace_back(
         protocol::Field{std::make_shared<std::string>(names.at(i)), type});
@@ -412,7 +414,8 @@ protocol::NativeDescriptor buildNativeDescriptor(const Descriptor& descriptor) {
   std::vector<protocol::NativeField> fields;
   for (int i = 0; i < names.size(); i++) {
     std::shared_ptr<std::string> type = (i < types.size())
-        ? std::make_shared<std::string>(types.at(i)->toString())
+        ? std::make_shared<std::string>(
+              expression::getTypeSignature(types.at(i)))
         : nullptr;
     fields.emplace_back(
         protocol::NativeField{
@@ -434,7 +437,7 @@ buildArgumentSpecsList(TableArgumentSpecList argumentsSpec) {
       scalarArgumentSpecification->name = scalarArgumentSpec->name();
       scalarArgumentSpecification->required = scalarArgumentSpec->required();
       scalarArgumentSpecification->type =
-          scalarArgumentSpec->rowType()->toString();
+          expression::getTypeSignature(scalarArgumentSpec->rowType());
       scalarArgumentSpecification->defaultValue =
           scalarArgumentSpec->defaultValue();
       argumentsSpecsList.emplace_back(scalarArgumentSpecification);
