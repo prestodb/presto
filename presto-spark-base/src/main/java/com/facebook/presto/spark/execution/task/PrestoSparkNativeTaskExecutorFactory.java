@@ -471,7 +471,9 @@ public class PrestoSparkNativeTaskExecutorFactory
             nativeExecutionProcess.start();
         }
         catch (ExecutionException | InterruptedException | IOException e) {
-            Thread.currentThread().interrupt();
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
             throw new RuntimeException(e);
         }
     }
