@@ -664,15 +664,12 @@ json getAnalyzedTableValueFunction(
         functionArg = std::make_shared<tvf::ScalarArgument>(
             type, BaseVector::createNullConstant(type, 1, pool));
       } else {
-        auto value = exprConverter.getConstantValue(
-            parser.parse(serializable.type), serializable.block);
+        // Use the declared type: inferring it from the variant would lose the
+        // logical type, for example DATE would become INTEGER. The argument is
+        // a single constant value, so the vector has one row.
+        auto value = exprConverter.getConstantValue(type, serializable.block);
         functionArg = std::make_shared<tvf::ScalarArgument>(
-            value.inferType(),
-            BaseVector::createConstant(
-                value.inferType(),
-                value,
-                serializable.block.data.size(),
-                pool));
+            type, BaseVector::createConstant(type, value, 1, pool));
       }
     } else if (
         auto tableArgument =

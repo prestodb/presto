@@ -20,7 +20,9 @@
 #include "presto_cpp/main/functions/ScalarFunctionRegistration.h"
 #include "presto_cpp/main/tvf/spi/ScalarArgument.h"
 #include "presto_cpp/main/tvf/spi/TableFunction.h"
+#include "presto_cpp/main/types/VeloxToPrestoExpr.h"
 #include "presto_cpp/main/types/tests/TestUtils.h"
+#include "velox/core/Expressions.h"
 #include "velox/expression/FunctionCallToSpecialForm.h"
 #include "velox/expression/SpecialFormRegistry.h"
 #include "velox/expression/VectorFunction.h"
@@ -444,4 +446,102 @@ TEST_F(FunctionMetadataTest, tableFunctionComplexTypeSignatures) {
   EXPECT_NE(text.find("array(row(c double))"), std::string::npos) << text;
   EXPECT_EQ(text.find("ROW<"), std::string::npos) << text;
   EXPECT_EQ(text.find("ARRAY<"), std::string::npos) << text;
+}
+
+namespace {
+
+// Records what a native TVF's analyze() receives for its scalar arguments.
+struct SeenScalarArgs {
+  std::unordered_map<std::string, TypePtr> types;
+  std::unordered_map<std::string, vector_size_t> sizes;
+  std::unordered_map<std::string, VectorPtr> values;
+};
+
+SeenScalarArgs& seenScalarArgs() {
+  static SeenScalarArgs seen;
+  return seen;
+}
+
+class ScalarArgProbeHandle : public tvf::TableFunctionHandle {
+ public:
+  std::string_view name() const override {
+    return "ScalarArgProbeHandle";
+  }
+
+  folly::dynamic serialize() const override {
+    folly::dynamic obj = folly::dynamic::object;
+    obj["name"] = "ScalarArgProbeHandle";
+    return obj;
+  }
+};
+
+} // namespace
+
+// The type that analyze() sees for a scalar argument must be the declared
+// logical type, not one inferred from the constant's physical type.
+TEST_F(FunctionMetadataTest, tableFunctionScalarArgumentTypes) {
+  memory::MemoryManager::testingSetInstance(memory::MemoryManager::Options{});
+  auto pool = memory::MemoryManager::getInstance()->addLeafPool();
+
+  const auto decimalType = DECIMAL(5, 2);
+  tvf::TableArgumentSpecList arguments;
+  arguments.push_back(
+      std::make_shared<tvf::ScalarArgumentSpecification>(
+          "D", DATE(), /*required=*/true));
+  arguments.push_back(
+      std::make_shared<tvf::ScalarArgumentSpecification>(
+          "N", decimalType, /*required=*/true));
+  const std::string name = "presto.default.scalar_arg_probe";
+  tvf::registerTableFunction(
+      name,
+      arguments,
+      std::make_shared<tvf::GenericTableReturnTypeSpecification>(),
+      [](const std::unordered_map<std::string, std::shared_ptr<tvf::Argument>>&
+             args) {
+        auto& seen = seenScalarArgs();
+        for (const auto& [argName, arg] : args) {
+          auto scalar = std::dynamic_pointer_cast<tvf::ScalarArgument>(arg);
+          seen.types[argName] = scalar->rowType();
+          seen.sizes[argName] = scalar->value()->size();
+          seen.values[argName] = scalar->value();
+        }
+        auto analysis = std::make_unique<tvf::TableFunctionAnalysis>();
+        analysis->tableFunctionHandle_ =
+            std::make_shared<ScalarArgProbeHandle>();
+        return analysis;
+      });
+
+  expression::VeloxToPrestoExprConverter converter(pool.get());
+  auto makeScalar = [&](const TypePtr& type, const variant& value) {
+    auto expr = converter.getRowExpression(
+        std::make_shared<core::ConstantTypedExpr>(type, value));
+    auto constant =
+        std::dynamic_pointer_cast<protocol::ConstantExpression>(expr);
+    auto argument = std::make_shared<protocol::ScalarArgument>();
+    argument->nullableValue.serializable.type =
+        expression::getTypeSignature(type);
+    argument->nullableValue.serializable.block.data = constant->valueBlock.data;
+    return argument;
+  };
+
+  protocol::ConnectorTableMetadata metadata;
+  metadata.functionName = name;
+  // 2020-01-01 is day 18262, and the unscaled value of 1.50 is 150.
+  metadata.arguments["D"] = makeScalar(DATE(), variant(int32_t{18262}));
+  metadata.arguments["N"] = makeScalar(decimalType, variant(int64_t{150}));
+
+  json metadataJson;
+  protocol::to_json(metadataJson, metadata);
+  getAnalyzedTableValueFunction(metadataJson.dump(), pool.get());
+
+  const auto& seen = seenScalarArgs();
+  ASSERT_TRUE(seen.types.at("D")->equivalent(*DATE()));
+  ASSERT_TRUE(seen.types.at("N")->equivalent(*decimalType));
+  // The argument is a single constant, regardless of the size of its block.
+  EXPECT_EQ(seen.sizes.at("D"), 1);
+  EXPECT_EQ(seen.sizes.at("N"), 1);
+  EXPECT_EQ(
+      seen.values.at("D")->as<ConstantVector<int32_t>>()->valueAt(0), 18262);
+  EXPECT_EQ(
+      seen.values.at("N")->as<ConstantVector<int64_t>>()->valueAt(0), 150);
 }
