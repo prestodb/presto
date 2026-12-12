@@ -16,6 +16,8 @@
 
 #include "presto_cpp/main/tvf/exec/TableFunctionPartition.h"
 
+#include <limits>
+
 #include "velox/common/memory/MemoryArbitrator.h"
 #include "velox/vector/ComplexVector.h"
 
@@ -93,6 +95,11 @@ void TableFunctionOperator::createTableFunctionDataProcessor(
 }
 
 void TableFunctionOperator::addInput(RowVectorPtr input) {
+  VELOX_USER_CHECK_LE(
+      static_cast<int64_t>(numRows_) + input->size(),
+      std::numeric_limits<vector_size_t>::max(),
+      "Too many input rows for a table function: more than {} rows buffered",
+      std::numeric_limits<vector_size_t>::max());
   numRows_ += input->size();
   tablePartitionBuild_->addInput(input);
 }

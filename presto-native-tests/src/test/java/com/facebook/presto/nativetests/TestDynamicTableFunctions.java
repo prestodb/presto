@@ -362,6 +362,25 @@ public class TestDynamicTableFunctions
     }
 
     @Test
+    public void testPassThroughMultiBatchPartition()
+    {
+        // A single partition larger than one output batch is handed to the function in several batches.
+        // Pass-through indexes are relative to the partition start, so every row must be passed through exactly once.
+        assertQuery(
+                "SELECT count(*), sum(x), count(DISTINCT x) " +
+                        "FROM TABLE(identity_pass_through_function(" +
+                        "    input => TABLE(SELECT x FROM UNNEST(sequence(1, 5000)) t(x))))",
+                "VALUES (5000, 12502500, 5000)");
+
+        assertQuery(
+                "SELECT count(*), sum(x), count(DISTINCT x) " +
+                        "FROM TABLE(repeat(" +
+                        "    INPUT => TABLE(SELECT x FROM UNNEST(sequence(1, 5000)) t(x)), " +
+                        "    COUNT => 2))",
+                "VALUES (10000, 25005000, 5000)");
+    }
+
+    @Test
     public void testPrunePassThroughColumns()
     {
         // function pass_through has 2 proper columns, and it outputs all columns from both inputs using the pass-through mechanism.
@@ -391,6 +410,13 @@ public class TestDynamicTableFunctions
                         "                            TABLE(VALUES (1, 'a'), (2, 'b'), (3, 'c')) t1(x1, x2)," +
                         "                            TABLE(VALUES (4, 'd'), (5, 'e')) t2(y1, y2))) t(p1, p2)",
                 "VALUES (5, 'e')");
+
+        // only proper columns are referenced. All pass-through columns are pruned, and the output must not contain the index columns.
+        assertQuery("SELECT p1, p2 " +
+                        "FROM TABLE(pass_through( " +
+                        "                            TABLE(VALUES (1, 'a'), (2, 'b'), (3, 'c')) t1(x1, x2)," +
+                        "                            TABLE(VALUES (4, 'd'), (5, 'e')) t2(y1, y2))) t(p1, p2)",
+                "VALUES (true, true)");
 
         // no pass-through columns are referenced. Unreferenced pass-through columns are pruned.
         assertQuery("SELECT 'x' " +
