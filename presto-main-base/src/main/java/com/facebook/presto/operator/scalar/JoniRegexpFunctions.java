@@ -336,6 +336,7 @@ public final class JoniRegexpFunctions
             return matcher.searchInterruptible(at, range, noGroups ? DONT_CAPTURE_GROUP : DEFAULT);
         }
         catch (InterruptedException interruptedException) {
+            Thread.currentThread().interrupt();
             throw new PrestoException(GENERIC_USER_ERROR, "Regexp matching interrupted");
         }
     }

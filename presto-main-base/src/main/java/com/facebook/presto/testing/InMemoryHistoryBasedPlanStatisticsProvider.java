@@ -77,6 +77,7 @@ public class InMemoryHistoryBasedPlanStatisticsProvider
             assertTrue(semaphore.tryAcquire(10, TimeUnit.SECONDS));
         }
         catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             throw new AssertionError("Query events could not be processed in time");
         }
     }
@@ -87,6 +88,7 @@ public class InMemoryHistoryBasedPlanStatisticsProvider
             assertFalse(semaphore.tryAcquire(10, TimeUnit.SECONDS));
         }
         catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             throw new AssertionError("Expect no history statistics to be written");
         }
     }
@@ -98,6 +100,7 @@ public class InMemoryHistoryBasedPlanStatisticsProvider
             return semaphore.tryAcquire(10, TimeUnit.SECONDS);
         }
         catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             throw new AssertionError("Query events could not be processed in time");
         }
     }

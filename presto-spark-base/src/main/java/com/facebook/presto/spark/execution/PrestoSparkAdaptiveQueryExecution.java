@@ -398,6 +398,7 @@ public class PrestoSparkAdaptiveQueryExecution
             fragmentEventQueue.put(fragmentCompletionEvent);
         }
         catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             throw new RuntimeException(e);
         }
     }
