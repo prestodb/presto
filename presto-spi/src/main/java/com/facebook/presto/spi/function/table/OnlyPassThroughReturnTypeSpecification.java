@@ -25,6 +25,15 @@ public class OnlyPassThroughReturnTypeSpecification
     public static final OnlyPassThroughReturnTypeSpecification ONLY_PASS_THROUGH = new OnlyPassThroughReturnTypeSpecification("");
     private static final String returnType = "PASSTHROUGH";
 
+    /**
+     * @deprecated kept so that plugins compiled against the previous SPI keep working. Use {@link #ONLY_PASS_THROUGH}.
+     */
+    @Deprecated
+    public OnlyPassThroughReturnTypeSpecification()
+    {
+        this("");
+    }
+
     @JsonCreator
     public OnlyPassThroughReturnTypeSpecification(@JsonProperty("returnType") String returnType)
     {}

@@ -14,6 +14,10 @@
 package com.facebook.presto.spi.function.table;
 
 import com.facebook.presto.common.predicate.Primitives;
+import com.facebook.presto.common.type.DateType;
+import com.facebook.presto.common.type.DecimalType;
+import com.facebook.presto.common.type.DoubleType;
+import com.facebook.presto.common.type.RealType;
 import com.facebook.presto.common.type.Type;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
@@ -21,8 +25,16 @@ import io.airlift.slice.Slice;
 import io.airlift.slice.Slices;
 import jakarta.annotation.Nullable;
 
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
+
+import static com.facebook.presto.common.type.Decimals.encodeScaledValue;
+import static com.facebook.presto.common.type.Decimals.encodeShortScaledValue;
 import static com.facebook.presto.spi.function.table.Preconditions.checkArgument;
+import static java.lang.Float.floatToRawIntBits;
 import static java.lang.String.format;
+import static java.math.RoundingMode.UNNECESSARY;
 import static java.util.Objects.requireNonNull;
 
 public class ScalarArgumentSpecification
@@ -46,6 +58,11 @@ public class ScalarArgumentSpecification
         }
     }
 
+    /**
+     * Converts a default value sent as a string, for example by a native worker, to the Java value that
+     * represents the type. The conversion depends on the Presto type, not on its Java container type:
+     * REAL, DATE and short DECIMAL are all carried in a long, but their string forms differ.
+     */
     private static Object convertDefaultValue(Type type, Object defaultValue)
     {
         if (defaultValue == null) {
@@ -57,32 +74,66 @@ public class ScalarArgumentSpecification
             return defaultValue;
         }
 
-        // Convert string to appropriate type for basic data types
-        if (defaultValue instanceof String) {
-            String stringValue = (String) defaultValue;
-            Class<?> javaType = type.getJavaType();
-
-            if (javaType == long.class || javaType == Long.class) {
-                return Long.parseLong(stringValue);
-            }
-            else if (javaType == int.class || javaType == Integer.class) {
-                return Integer.parseInt(stringValue);
-            }
-            else if (javaType == short.class || javaType == Short.class) {
-                return Short.parseShort(stringValue);
-            }
-            else if (javaType == byte.class || javaType == Byte.class) {
-                return Byte.parseByte(stringValue);
-            }
-            else if (javaType == boolean.class || javaType == Boolean.class) {
-                return Boolean.parseBoolean(stringValue);
-            }
-            else if (javaType == Slice.class) {
-                return Slices.utf8Slice(stringValue);
-            }
+        if (!(defaultValue instanceof String)) {
+            return defaultValue;
         }
 
-        return defaultValue;
+        String stringValue = (String) defaultValue;
+        try {
+            if (type instanceof DoubleType) {
+                return Double.parseDouble(stringValue);
+            }
+            if (type instanceof RealType) {
+                return (long) floatToRawIntBits(Float.parseFloat(stringValue));
+            }
+            if (type instanceof DateType) {
+                return LocalDate.parse(stringValue).toEpochDay();
+            }
+            if (type instanceof DecimalType) {
+                return convertDecimal((DecimalType) type, stringValue);
+            }
+            return convertByJavaType(type, stringValue);
+        }
+        catch (NumberFormatException | ArithmeticException | DateTimeParseException e) {
+            throw new IllegalArgumentException(format("default value '%s' cannot be converted to the declared type: %s", stringValue, type), e);
+        }
+    }
+
+    private static Object convertDecimal(DecimalType type, String stringValue)
+    {
+        BigDecimal value = new BigDecimal(stringValue);
+        // Fails with an ArithmeticException if the value would lose digits after the decimal point
+        BigDecimal scaled = value.setScale(type.getScale(), UNNECESSARY);
+        checkArgument(scaled.precision() <= type.getPrecision(), format("default value '%s' does not fit in the declared type: %s", stringValue, type));
+        if (type.isShort()) {
+            return encodeShortScaledValue(scaled, type.getScale());
+        }
+        return encodeScaledValue(scaled);
+    }
+
+    private static Object convertByJavaType(Type type, String stringValue)
+    {
+        Class<?> javaType = type.getJavaType();
+
+        if (javaType == long.class || javaType == Long.class) {
+            return Long.parseLong(stringValue);
+        }
+        else if (javaType == int.class || javaType == Integer.class) {
+            return Integer.parseInt(stringValue);
+        }
+        else if (javaType == short.class || javaType == Short.class) {
+            return Short.parseShort(stringValue);
+        }
+        else if (javaType == byte.class || javaType == Byte.class) {
+            return Byte.parseByte(stringValue);
+        }
+        else if (javaType == boolean.class || javaType == Boolean.class) {
+            return Boolean.parseBoolean(stringValue);
+        }
+        else if (javaType == Slice.class) {
+            return Slices.utf8Slice(stringValue);
+        }
+        return stringValue;
     }
 
     @JsonProperty

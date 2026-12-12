@@ -28,6 +28,15 @@ public class GenericTableReturnTypeSpecification
     public static final GenericTableReturnTypeSpecification GENERIC_TABLE = new GenericTableReturnTypeSpecification("");
     private static final String returnType = "GENERIC";
 
+    /**
+     * @deprecated kept so that plugins compiled against the previous SPI keep working. Use {@link #GENERIC_TABLE}.
+     */
+    @Deprecated
+    public GenericTableReturnTypeSpecification()
+    {
+        this("");
+    }
+
     @JsonCreator
     public GenericTableReturnTypeSpecification(@JsonProperty("returnType") String returnType)
     {}

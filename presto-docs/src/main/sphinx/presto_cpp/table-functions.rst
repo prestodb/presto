@@ -56,12 +56,16 @@ Table Argument Modifiers
 +-------------------------------+---------------------------------------------------------------+
 | ``COPARTITION (t1, t2)``      | Co-locate two table arguments on matching partition columns   |
 +-------------------------------+---------------------------------------------------------------+
-| ``PRUNE WHEN EMPTY`` (default)| Short-circuit to empty output when input is empty             |
+| ``PRUNE WHEN EMPTY``          | Short-circuit to empty output when input is empty             |
 +-------------------------------+---------------------------------------------------------------+
 | ``KEEP WHEN EMPTY``           | Invoke the processor even when the input is empty             |
 +-------------------------------+---------------------------------------------------------------+
 | ``PASSTHROUGH COLUMNS``       | Input columns forwarded unchanged to the output               |
 +-------------------------------+---------------------------------------------------------------+
+
+When a query does not specify ``PRUNE WHEN EMPTY`` or ``KEEP WHEN EMPTY``, the default comes from the
+function's ``TableArgumentSpecification`` (its ``pruneWhenEmpty`` setting). There is no single default
+for all functions.
 
 --------
 
@@ -106,7 +110,7 @@ The TableFunction::analyze() method is responsible for:
 * Declaring requiredColumns. requiredColumns are the minimal set of input column indexes the function actually needs from its input table. This helps the optimizer to prune all other columns.
 * Producing a TableFunctionHandle (serializable) that carries all runtime context gathered during analysis to the workers.
 
-The result is a TableFunctionAnalysis struct containing these three pieces.
+The result is a TableFunctionAnalysis object containing these three pieces.
 
 Logical Planning
 ----------------
@@ -207,12 +211,14 @@ To define and register a Table Function, the user can perform the following step
    // presto_cpp/main/tvf/spi/TableFunction.h
 
    struct TableFunctionEntry {
-     TableArgumentSpecList                argumentSpecs;
-     ReturnSpecPtr                        returnTypeSpec;
+     TableArgumentSpecList                argumentsSpec;
+     ReturnSpecPtr                        returnSpec;
      TableFunctionAnalyzer                analyzer;
-     TableFunctionSplitGenerator          splitGenerator;      // null for data processors
-     TableFunctionDataProcessorFactory    dataProcessorFactory;  // null for split processors
-     TableFunctionSplitProcessorFactory   splitProcessorFactory; // null for data processors
+     // Each factory or generator that a function does not provide keeps its
+     // default, which throws a "not implemented" error if called.
+     TableFunctionDataProcessorFactory    dataProcessorFactory;
+     TableFunctionSplitProcessorFactory   splitProcessorFactory;
+     TableFunctionSplitGenerator          splitGenerator;
    };
 
 Each section below goes over the SPI for each of these parts.
@@ -234,11 +240,12 @@ Arguments can be Scalar, Table or Descriptor arguments each of which is describe
      ArgumentSpecification(
          std::string name,
          bool required,
-         std::optional<velox::variant> defaultValue = std::nullopt);
+         std::string defaultValue = "");
 
      const std::string& name() const;
      bool required() const;
-     const std::optional<velox::variant>& defaultValue() const;
+     // The default value as a string. Empty when there is no default.
+     const std::string& defaultValue() const;
    };
 
 1b. ScalarArgumentSpecification / ScalarArgument
@@ -276,9 +283,15 @@ Arguments can be Scalar, Table or Descriptor arguments each of which is describe
    // Declared at registration time.
    class TableArgumentSpecification : public ArgumentSpecification {
     public:
-     bool rowSemantics;       // row-by-row processing; disables PARTITION BY
-     bool pruneWhenEmpty;     // (default) return empty output when input is empty
-     bool passThroughColumns; // forward all input columns to the output
+     TableArgumentSpecification(
+         std::string name,
+         bool rowSemantics,
+         bool pruneWhenEmpty,
+         bool passThroughColumns);
+
+     bool rowSemantics() const;       // row-by-row processing; disables PARTITION BY
+     bool pruneWhenEmpty() const;     // return empty output when the input is empty
+     bool passThroughColumns() const; // forward all input columns to the output
    };
 
    // Received at analysis time — carries the input relation's schema.
@@ -303,7 +316,8 @@ Arguments can be Scalar, Table or Descriptor arguments each of which is describe
 
    class DescriptorArgument : public Argument {
     public:
-     const Descriptor& descriptor() const;
+     explicit DescriptorArgument(DescriptorPtr descriptor);
+     const Descriptor descriptor() const;
    };
 
 1e. Descriptor
@@ -320,10 +334,11 @@ Arguments can be Scalar, Table or Descriptor arguments each of which is describe
      // Names with corresponding Velox types.
      Descriptor(std::vector<std::string> names, std::vector<velox::TypePtr> types);
 
-     const std::vector<std::string>& names() const;
-     const std::vector<velox::TypePtr>& types() const;
-     // Field access expressions for use in plan nodes.
-     std::vector<velox::core::FieldAccessTypedExprPtr> typedExprs() const;
+     const std::vector<std::string> names() const;
+     const std::vector<velox::TypePtr> types() const;
+     // Field access expressions for use in plan nodes. Only valid for a
+     // Descriptor constructed with types.
+     const std::vector<velox::core::FieldAccessTypedExprPtr> fields() const;
    };
 
    using DescriptorPtr = std::shared_ptr<const Descriptor>;
@@ -378,17 +393,27 @@ determines the output schema, the required input columns, and packages runtime c
    // presto_cpp/main/tvf/spi/TableFunctionAnalysis.h
 
    // Opaque coordinator-to-worker context. Subclass and serialize via
-   // velox::ISerializable (implement serialize() and name()).
+   // velox::ISerializable (implement serialize() and name()). The name is
+   // used to look up the deserializer in the registry.
    class TableFunctionHandle : public velox::ISerializable {
     public:
+     virtual std::string_view name() const = 0;
      virtual folly::dynamic serialize() const = 0;
-     virtual std::string name() const = 0;
    };
 
-   using TableFunctionHandlePtr = std::shared_ptr<TableFunctionHandle>;
+   using TableFunctionHandlePtr = std::shared_ptr<const TableFunctionHandle>;
 
-   // Result returned by analyze().
-   struct TableFunctionAnalysis {
+   // For each table argument name, the list of column indexes actually read.
+   using RequiredColumnsMap =
+       std::vector<std::pair<std::string, std::vector<velox::column_index_t>>>;
+
+   // Result returned by analyze(). Subclass it and set the fields in analyze().
+   class TableFunctionAnalysis {
+    public:
+     const TableFunctionHandlePtr tableFunctionHandle() const;
+     const DescriptorPtr returnType() const;
+     const RequiredColumnsMap requiredColumns() const;
+
      // Dynamic output schema. Required when GenericTableReturnTypeSpecification
      // is used; leave null otherwise.
      DescriptorPtr returnType_;
@@ -396,9 +421,9 @@ determines the output schema, the required input columns, and packages runtime c
      // Opaque context passed to workers and to getSplits().
      TableFunctionHandlePtr tableFunctionHandle_;
 
-     // For each table argument name, the list of column indexes actually read.
-     // The optimizer prunes all other columns before they reach the processor.
-     std::unordered_map<std::string, std::vector<int>> requiredColumns_;
+     // The optimizer prunes all columns not listed here before they reach the
+     // processor.
+     RequiredColumnsMap requiredColumns_;
    };
 
 --------
@@ -418,20 +443,25 @@ One processor instance is created per partition.
 
    class TableFunctionDataProcessor {
     public:
+     TableFunctionDataProcessor(
+         const std::string& name,
+         velox::memory::MemoryPool* pool,
+         velox::HashStringAllocator* stringAllocator);
      virtual ~TableFunctionDataProcessor() = default;
 
      // Called repeatedly until kFinished is returned.
      //
      // input  — one RowVectorPtr per table argument, in declaration order.
      //          Each vector contains only the columns listed in requiredColumns_.
-     //          An empty vector (zero rows) means the source is not yet ready.
-     //          A null pointer means all sources are exhausted.
-     virtual TableFunctionResult apply(
-         const std::vector<velox::RowVectorPtr>& input) = 0;
+     //          An entry is nullptr once that source is fully processed.
+     //          When all sources are fully processed, every entry is nullptr.
+     virtual std::shared_ptr<TableFunctionResult> apply(
+         const std::vector<velox::RowVectorPtr>& input);
 
     protected:
+     const std::string name_;
      velox::memory::MemoryPool* pool_;
-     velox::HashStringAllocator* allocator_;
+     velox::HashStringAllocator* const stringAllocator_;
    };
 
 TableFunctionSplitProcessor
@@ -444,17 +474,22 @@ One processor instance is created per split.
 
    class TableFunctionSplitProcessor {
     public:
+     TableFunctionSplitProcessor(
+         const std::string& name,
+         velox::memory::MemoryPool* pool,
+         velox::HashStringAllocator* stringAllocator);
      virtual ~TableFunctionSplitProcessor() = default;
 
      // Called repeatedly until kFinished is returned.
      //
-     // split  — the split to process.
-     //          null when KEEP WHEN EMPTY is set and the source was empty.
-     virtual TableFunctionResult apply(const TableSplitHandlePtr& split) = 0;
+     // split  — the split to process. It is never null.
+     virtual std::shared_ptr<TableFunctionResult> apply(
+         const TableSplitHandlePtr& split);
 
     protected:
+     const std::string name_;
      velox::memory::MemoryPool* pool_;
-     velox::HashStringAllocator* allocator_;
+     velox::HashStringAllocator* const stringAllocator_;
    };
 
 TableFunctionResult
@@ -498,16 +533,17 @@ Both processor types return ``TableFunctionResult`` from every ``apply()`` call.
      // For processed state
      TableFunctionResult(bool usedInput, velox::RowVectorPtr result);
 
-     // For blocked state
-     TableFunctionResult(velox::ContinueFuture* future);
+     // For blocked state. The result owns the future.
+     explicit TableFunctionResult(velox::ContinueFuture future);
 
      TableFunctionResult::TableFunctionState state() const;
 
-     bool usedInput();
+     bool usedInput() const;
 
      [[nodiscard]] velox::RowVectorPtr result() const;
 
-     [[nodiscard]] velox::ContinueFuture* future() const;
+     // Moves the future out of a kBlocked result. Can be called only once.
+     [[nodiscard]] velox::ContinueFuture takeFuture();
    };
 
 --------

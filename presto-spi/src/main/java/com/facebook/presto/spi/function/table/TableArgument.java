@@ -32,6 +32,16 @@ public class TableArgument
     private final List<String> partitionBy;
     private final List<String> orderBy;
 
+    /**
+     * @deprecated kept so that plugins compiled against the previous SPI keep working.
+     * The fields are always derived from the row type. Use {@link #builder()}.
+     */
+    @Deprecated
+    public TableArgument(RowType rowType, List<String> partitionBy, List<String> orderBy)
+    {
+        this(rowType, partitionBy, orderBy, requireNonNull(rowType, "rowType is null").getFields());
+    }
+
     @JsonCreator
     public TableArgument(
             @JsonProperty("rowType") RowType rowType,
