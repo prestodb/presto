@@ -14,6 +14,7 @@
 
 #include "presto_cpp/main/tvf/exec/TablePartitionBuild.h"
 #include <iostream>
+#include <limits>
 
 #include "velox/exec/Operator.h"
 
@@ -145,6 +146,14 @@ TablePartitionBuild::TablePartitionBuild(
 }
 
 void TablePartitionBuild::addInput(RowVectorPtr input) {
+  // numRows_ is a vector_size_t. Overflowing it would make sortPartitions()
+  // resize to a huge size and abort, so fail the query instead.
+  VELOX_USER_CHECK_LE(
+      static_cast<int64_t>(numRows_) + input->size(),
+      std::numeric_limits<vector_size_t>::max(),
+      "Too many input rows for a table function: more than {} rows buffered",
+      std::numeric_limits<vector_size_t>::max());
+
   for (auto i = 0; i < inputChannels_.size(); ++i) {
     decodedInputVectors_[i].decode(*input->childAt(inputChannels_[i]));
   }

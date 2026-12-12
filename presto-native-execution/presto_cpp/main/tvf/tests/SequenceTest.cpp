@@ -14,6 +14,8 @@
 
 #include <gtest/gtest.h>
 
+#include <limits>
+
 #include "presto_cpp/main/tvf/core/TableFunctionProcessorNode.h"
 #include "presto_cpp/main/tvf/exec/TableFunctionOperator.h"
 #include "presto_cpp/main/tvf/exec/TableFunctionSplit.h"
@@ -114,6 +116,31 @@ TEST_F(SequenceTest, basic) {
   }
 
   AssertQueryBuilder(plan).splits(splitsForTvf(plan)).assertResults(expected);
+}
+
+// The range is wider than INT64_MAX, so intermediate arithmetic overflows int64
+// even though every sequence value fits.
+TEST_F(SequenceTest, wideRange) {
+  constexpr int64_t kStep = int64_t{1} << 62;
+  constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
+  constexpr int64_t kMin = std::numeric_limits<int64_t>::min();
+
+  auto assertSequence = [&](int64_t start,
+                            int64_t stop,
+                            int64_t step,
+                            const std::vector<int64_t>& values) {
+    auto plan =
+        exec::test::PlanBuilder()
+            .addNode(addTvfNode("sequence", sequenceArgs(start, stop, step)))
+            .planNode();
+    AssertQueryBuilder(plan)
+        .splits(splitsForTvf(plan))
+        .assertResults(makeRowVector({makeFlatVector<int64_t>(values)}));
+  };
+
+  assertSequence(0, kMax, kStep, {0, kStep});
+  assertSequence(kMin, kMax, kStep, {kMin, kMin + kStep, 0, kStep});
+  assertSequence(kMax, kMin, -kStep, {kMax, kStep - 1, -1, -kStep - 1});
 }
 
 TEST_F(SequenceTest, join) {

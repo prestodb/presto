@@ -167,6 +167,9 @@ class RepeatFunctionDataProcessor : public TableFunctionDataProcessor {
 
  private:
   const RepeatFunctionHandle* handle_;
+  // Number of partition rows received in previous calls. Pass-through indexes
+  // are relative to the partition start, not to the current input batch.
+  int64_t processedRows_{0};
 };
 
 class RepeatFunctionAnalysis : public TableFunctionAnalysis {};
@@ -218,6 +221,9 @@ class IdentityPassThroughFunctionDataProcessor : public TableFunctionDataProcess
 
  private:
   const IdentityPassThroughFunctionHandle* handle_;
+  // Number of partition rows received in previous calls. Pass-through indexes
+  // are relative to the partition start, not to the current input batch.
+  int64_t processedRows_{0};
 };
 
 class IdentityPassThroughFunction final : public TableFunction {

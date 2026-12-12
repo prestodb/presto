@@ -128,17 +128,18 @@ std::shared_ptr<TableFunctionResult> RepeatFunctionDataProcessor::apply(
   auto totalOutputRows = numRows * count;
 
   // Create index column - repeat each row index 'count' times
-  auto indexColumn = BaseVector::create<FlatVector<int32_t>>(INTEGER(), totalOutputRows, pool());
+  auto indexColumn = BaseVector::create<FlatVector<int64_t>>(BIGINT(), totalOutputRows, pool());
   auto* rawIndices = indexColumn->mutableRawValues();
 
   for (int64_t round = 0; round < count; round++) {
     for (int64_t i = 0; i < numRows; i++) {
-      rawIndices[round * numRows + i] = i;
+      rawIndices[round * numRows + i] = processedRows_ + i;
     }
   }
+  processedRows_ += numRows;
 
   // Create output RowVector
-  auto rowType = ROW({INTEGER()});
+  auto rowType = ROW({BIGINT()});
   std::vector<VectorPtr> children = {indexColumn};
   RowVectorPtr outputTable = std::make_shared<RowVector>(
       pool(), rowType, BufferPtr(nullptr), totalOutputRows, std::move(children));
@@ -200,16 +201,18 @@ std::shared_ptr<TableFunctionResult> IdentityPassThroughFunctionDataProcessor::a
   // Handle null input table (happens when partition has 0 rows)
   auto numRows = inputTable ? inputTable->size() : 0;
 
-  // Create index column with identity mapping (0, 1, 2, ...)
-  auto indexColumn = BaseVector::create<FlatVector<int32_t>>(INTEGER(), numRows, pool());
+  // Create index column with identity mapping, offset by the rows of the
+  // partition that were processed in earlier calls.
+  auto indexColumn = BaseVector::create<FlatVector<int64_t>>(BIGINT(), numRows, pool());
 
   if (numRows > 0) {
     auto* rawIndices = indexColumn->mutableRawValues();
-    std::iota(rawIndices, rawIndices + numRows, 0);
+    std::iota(rawIndices, rawIndices + numRows, processedRows_);
   }
+  processedRows_ += numRows;
 
   // Create output RowVector
-  auto rowType = ROW({INTEGER()});
+  auto rowType = ROW({BIGINT()});
   std::vector<VectorPtr> children = {indexColumn};
   RowVectorPtr outputTable = std::make_shared<RowVector>(
       pool(), rowType, BufferPtr(nullptr), numRows, std::move(children));
@@ -721,9 +724,9 @@ std::shared_ptr<TableFunctionResult> PassThroughInputFunctionDataProcessor::appl
     input1PresentColumn->set(0, input1Present_);
     input2PresentColumn->set(0, input2Present_);
     
-    // Create pass-through index columns (must be INTEGER/int32_t for Velox)
-    auto input1PassThroughColumn = BaseVector::create<FlatVector<int32_t>>(INTEGER(), 1, pool());
-    auto input2PassThroughColumn = BaseVector::create<FlatVector<int32_t>>(INTEGER(), 1, pool());
+    // Create pass-through index columns (BIGINT, per the SPI contract)
+    auto input1PassThroughColumn = BaseVector::create<FlatVector<int64_t>>(BIGINT(), 1, pool());
+    auto input2PassThroughColumn = BaseVector::create<FlatVector<int64_t>>(BIGINT(), 1, pool());
     
     if (input1Present_) {
       input1PassThroughColumn->set(0, input1EndIndex_ - 1);
@@ -738,7 +741,7 @@ std::shared_ptr<TableFunctionResult> PassThroughInputFunctionDataProcessor::appl
     }
     
     // Create output with 4 columns: 2 proper + 2 pass-through indices
-    auto rowType = ROW({BOOLEAN(), BOOLEAN(), INTEGER(), INTEGER()});
+    auto rowType = ROW({BOOLEAN(), BOOLEAN(), BIGINT(), BIGINT()});
     std::vector<VectorPtr> children = {
         input1PresentColumn,
         input2PresentColumn,

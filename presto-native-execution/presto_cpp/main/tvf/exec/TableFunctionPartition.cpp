@@ -14,6 +14,8 @@
 
 #include "presto_cpp/main/tvf/exec/TableFunctionPartition.h"
 
+#include "velox/vector/DecodedVector.h"
+
 namespace facebook::presto::tvf {
 
 using namespace facebook::velox;
@@ -152,13 +154,17 @@ void TableFunctionPartition::extractPassThroughIndexColumn(
   std::vector<vector_size_t> rowNumbers;
   rowNumbers.reserve(numRows);
 
-  // Index columns are INTEGER (int32_t) in Velox.
-  FlatVector<int32_t>* passThroughIndexVector =
-      functionOutput->childAt(passThroughIndex)->as<FlatVector<int32_t>>();
-  VELOX_CHECK_NOT_NULL(
-      passThroughIndexVector,
-      "Pass-through index column at position {} must be INTEGER type",
-      passThroughIndex);
+  // The SPI contract (see TableFunctionResult.h) is one BIGINT index column per
+  // pass-through source. Decode it so that constant and dictionary encodings
+  // are accepted too.
+  const auto& indexVector = functionOutput->childAt(passThroughIndex);
+  VELOX_USER_CHECK_EQ(
+      indexVector->typeKind(),
+      TypeKind::BIGINT,
+      "Pass-through index column at position {} must be BIGINT type, but is {}",
+      passThroughIndex,
+      indexVector->type()->toString());
+  DecodedVector decodedIndices(*indexVector);
 
   // The pass-through index is controlled by the table function, so it must be
   // validated before it is used as an offset into the partition rows. A valid
@@ -171,25 +177,24 @@ void TableFunctionPartition::extractPassThroughIndexColumn(
 
   bool hasNonNullIndices = false;
   for (vector_size_t i = 0; i < numRows; ++i) {
-    if (passThroughIndexVector->isNullAt(i)) {
+    if (decodedIndices.isNullAt(i)) {
       // For NULL index values, we still need to add a placeholder row number.
       // The actual NULL will be set by checking the index vector's null flags.
       rowNumbers.push_back(0);
       result->setNull(i, true);
     } else {
-      const auto index =
-          static_cast<vector_size_t>(passThroughIndexVector->valueAt(i));
+      const auto index = decodedIndices.valueAt<int64_t>(i);
       VELOX_USER_CHECK_GE(
           lastValidIndex,
           0,
           "Index of a pass-through row must be null when no input data from the partition was processed. Actual: {}",
           index);
       VELOX_USER_CHECK(
-          index >= 0 && index <= lastValidIndex,
+          index >= 0 && index <= static_cast<int64_t>(lastValidIndex),
           "Index of a pass-through row: {} out of processed portion of partition [0, {}]",
           index,
           lastValidIndex);
-      rowNumbers.push_back(index);
+      rowNumbers.push_back(static_cast<vector_size_t>(index));
       hasNonNullIndices = true;
     }
   }
@@ -202,7 +207,7 @@ void TableFunctionPartition::extractPassThroughIndexColumn(
 
     // Re-apply NULL flags for rows where the index was NULL.
     for (vector_size_t i = 0; i < numRows; ++i) {
-      if (passThroughIndexVector->isNullAt(i)) {
+      if (decodedIndices.isNullAt(i)) {
         result->setNull(i, true);
       }
     }
@@ -363,7 +368,7 @@ size_t TableFunctionPartition::getNumProperColumns(
 
   // The function output should have: proper columns + index columns
   // We validate that the function output has at least the proper columns
-  VELOX_CHECK_GE(
+  VELOX_USER_CHECK_GE(
       functionOutput->children().size(),
       numProperOutputColumns,
       "Function output must have at least {} proper columns, but has only {} total columns",
@@ -377,10 +382,49 @@ RowVectorPtr TableFunctionPartition::appendPassThroughColumns(
     vector_size_t numRowsSentToFunction) const {
   VELOX_CHECK_NOT_NULL(functionOutput);
   if (passThroughSpecifications_.empty()) {
-    return functionOutput;
+    // The function may still emit an index column for each declared
+    // pass-through source whose columns were all pruned. Drop them so that the
+    // result matches outputType_.
+    const auto numProperColumns = outputType_->size();
+    VELOX_USER_CHECK_GE(
+        functionOutput->childrenSize(),
+        numProperColumns,
+        "Function output must have at least {} proper columns, but has only {} total columns",
+        numProperColumns,
+        functionOutput->childrenSize());
+    if (functionOutput->childrenSize() == numProperColumns) {
+      return functionOutput;
+    }
+    std::vector<VectorPtr> children(
+        functionOutput->children().begin(),
+        functionOutput->children().begin() + numProperColumns);
+    return std::make_shared<RowVector>(
+        pool_,
+        outputType_,
+        functionOutput->nulls(),
+        functionOutput->size(),
+        std::move(children));
   }
 
   auto numOutputRows = functionOutput->size();
+
+  // Every pass-through column that is not a partitioning column is resolved
+  // through an index column emitted by the function, so that column must exist.
+  // The exact number of index columns is not known here, because a source whose
+  // columns were all pruned still has one but no specification.
+  size_t numRequiredChannels = 0;
+  for (const auto& spec : passThroughSpecifications_) {
+    if (!spec.isPartitioningColumn()) {
+      numRequiredChannels = std::max(
+          numRequiredChannels, static_cast<size_t>(spec.indexChannel()) + 1);
+    }
+  }
+  VELOX_USER_CHECK_GE(
+      functionOutput->childrenSize(),
+      numRequiredChannels,
+      "Function output must have at least {} columns (proper columns followed by one pass-through index column per pass-through input), but has only {}",
+      numRequiredChannels,
+      functionOutput->childrenSize());
 
   // Handle the case where all columns are pruned (outputType_ has 0 children)
   // In this case, we just return an empty RowVector with the correct row count
@@ -425,16 +469,12 @@ RowVectorPtr TableFunctionPartition::appendPassThroughColumns(
           extractPartitionColumn(spec.inputChannel(), passThroughColumn);
         }
       } else {
-        // Only extract using index column if the function output has children.
-        // When all columns are pruned, functionOutput may have 0 children.
-        if (spec.indexChannel() < functionOutput->childrenSize()) {
-          extractPassThroughIndexColumn(
-              spec.inputChannel(),
-              spec.indexChannel(),
-              functionOutput,
-              numRowsSentToFunction,
-              passThroughColumn);
-        }
+        extractPassThroughIndexColumn(
+            spec.inputChannel(),
+            spec.indexChannel(),
+            functionOutput,
+            numRowsSentToFunction,
+            passThroughColumn);
       }
     }
     result->childAt(spec.outputChannel()) = passThroughColumn;

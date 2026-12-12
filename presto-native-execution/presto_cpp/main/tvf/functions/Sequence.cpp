@@ -200,8 +200,14 @@ class Sequence : public TableFunctionSplitProcessor {
     auto sequenceCol =
         BaseVector::create<FlatVector<int64_t>>(BIGINT(), numSteps, pool_);
     auto rawValues = sequenceCol->values()->asMutable<int64_t>();
+    // The values always fit in int64, but start + i * step_ can overflow in
+    // intermediate steps when the range is wider than INT64_MAX. Compute with
+    // unsigned wrap-around arithmetic, which gives the exact result.
+    const auto unsignedStart = static_cast<uint64_t>(start);
+    const auto unsignedStep = static_cast<uint64_t>(step_);
     for (auto i = 0; i < numSteps; i++) {
-      rawValues[i] = start + i * step_;
+      rawValues[i] = static_cast<int64_t>(
+          unsignedStart + static_cast<uint64_t>(i) * unsignedStep);
     }
 
     auto result =
@@ -262,7 +268,14 @@ class Sequence : public TableFunctionSplitProcessor {
           std::make_shared<SequenceSplitHandle>(splitStart, splitSteps);
       splits.push_back(sequenceSplit);
       numSteps -= splitSteps;
-      splitStart += (splitSteps * step);
+      if (numSteps > 0) {
+        // The next split start is a sequence element, so it fits in int64, but
+        // splitSteps * step can overflow. Skip the update after the last split
+        // and use unsigned wrap-around arithmetic otherwise.
+        splitStart = static_cast<int64_t>(
+            static_cast<uint64_t>(splitStart) +
+            static_cast<uint64_t>(splitSteps) * static_cast<uint64_t>(step));
+      }
     }
     return splits;
   }
