@@ -99,6 +99,7 @@ import static com.facebook.presto.SystemSessionProperties.REMOVE_MAP_CAST;
 import static com.facebook.presto.SystemSessionProperties.REMOVE_REDUNDANT_CAST_TO_VARCHAR_IN_JOIN;
 import static com.facebook.presto.SystemSessionProperties.REWRITE_APPROX_DISTINCT_IF_TO_MASK;
 import static com.facebook.presto.SystemSessionProperties.REWRITE_CASE_TO_MAP_ENABLED;
+import static com.facebook.presto.SystemSessionProperties.REWRITE_CASE_TO_MAP_INPUT_FILTER;
 import static com.facebook.presto.SystemSessionProperties.REWRITE_CONSTANT_ARRAY_CONTAINS_TO_IN_EXPRESSION;
 import static com.facebook.presto.SystemSessionProperties.REWRITE_CROSS_JOIN_ARRAY_CONTAINS_TO_INNER_JOIN;
 import static com.facebook.presto.SystemSessionProperties.REWRITE_CROSS_JOIN_OR_TO_INNER_JOIN;
@@ -8191,6 +8192,49 @@ public abstract class AbstractTestQueries
                 "when  orderstatus='F' THEN 'b' else 'other' END, " +
                 "sum(case when  orderstatus||'-'|| comment='F' THEN  totalprice END)" +
                 "FROM orders group by 1,2").getOnlyValue().toString().indexOf("element_at"), -1);
+    }
+
+    @Test
+    public void testCaseToMapInputFilter()
+    {
+        Session enabled = Session.builder(getSession())
+                .setSystemProperty(REWRITE_CASE_TO_MAP_ENABLED, "true")
+                .setSystemProperty(REWRITE_CASE_TO_MAP_INPUT_FILTER, "true")
+                .build();
+        Session disabled = Session.builder(getSession())
+                .setSystemProperty(REWRITE_CASE_TO_MAP_ENABLED, "true")
+                .setSystemProperty(REWRITE_CASE_TO_MAP_INPUT_FILTER, "false")
+                .build();
+        String priorityCase = "CASE WHEN orderpriority IN ('1-URGENT', '2-HIGH') THEN 1 WHEN orderpriority = '3-MEDIUM' THEN 2 ELSE 0 END";
+        // input with NULLs, which fall through to ELSE
+        String nullableCase = "CASE s WHEN 'F' THEN 'final' WHEN 'O' THEN 'open' ELSE 'other' END";
+        String nullableSource = "(SELECT NULLIF(orderstatus, 'P') s, totalprice FROM orders)";
+        List<String> queries = ImmutableList.of(
+                "SELECT count(*), sum(totalprice) FROM orders WHERE " + priorityCase + " IN (2)",
+                "SELECT count(*), sum(totalprice) FROM orders WHERE " + priorityCase + " = 1",
+                "SELECT count(*), sum(totalprice) FROM orders WHERE " + priorityCase + " IN (1, 2) AND orderstatus = 'O'",
+                // ELSE value in the list: no derived filter, result must not change
+                "SELECT count(*), sum(totalprice) FROM orders WHERE " + priorityCase + " IN (0, 2)",
+                "SELECT count(*), sum(totalprice) FROM " + nullableSource + " WHERE " + nullableCase + " = 'open'",
+                "SELECT count(*), sum(totalprice) FROM " + nullableSource + " WHERE " + nullableCase + " IN ('final', 'open')",
+                "SELECT count(*), sum(totalprice) FROM " + nullableSource + " WHERE " + nullableCase + " = 'other'",
+                // no ELSE (ELSE NULL), one to three branches, a NULL compared value
+                "SELECT count(*), sum(totalprice) FROM orders WHERE CASE WHEN orderpriority = '5-LOW' THEN 1 END = 1",
+                "SELECT count(*), sum(totalprice) FROM orders WHERE CASE orderpriority WHEN '5-LOW' THEN 1 WHEN '4-NOT SPECIFIED' THEN 2 END IN (2)",
+                "SELECT count(*), sum(totalprice) FROM " + nullableSource + " WHERE CASE WHEN s IN ('F', 'X') THEN 1 WHEN s = 'O' THEN 2 END IN (1, 2)",
+                "SELECT count(*), sum(totalprice) FROM orders WHERE " + priorityCase + " = NULL",
+                "SELECT count(*), sum(totalprice) FROM orders WHERE " + priorityCase + " IN (1, NULL)");
+        for (String query : queries) {
+            assertQuery(enabled, query);
+            assertEquals(computeActual(enabled, query).getMaterializedRows(), computeActual(disabled, query).getMaterializedRows(), query);
+        }
+
+        // with the property on the CASE comparison becomes an IN on the input; with it off, a map lookup
+        String query = "SELECT orderkey FROM orders WHERE " + priorityCase + " = 2";
+        String enabledPlan = computeActual(enabled, "EXPLAIN " + query).getOnlyValue().toString();
+        String disabledPlan = computeActual(disabled, "EXPLAIN " + query).getOnlyValue().toString();
+        assertFalse(enabledPlan.contains("element_at"), enabledPlan);
+        assertTrue(disabledPlan.contains("element_at"), disabledPlan);
     }
 
     @Test
