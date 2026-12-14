@@ -115,7 +115,6 @@ public class TestDynamicTableFunctions
         if (sidecarEnabled) {
             setupNativeSidecarPlugin(queryRunner);
         }
-        queryRunner.loadFunctionsFromTableFunctionRegistries();
         return queryRunner;
     }
 
@@ -178,10 +177,11 @@ public class TestDynamicTableFunctions
                         "    INPUT => TABLE(SELECT * FROM (VALUES (1, 'a'), (2, 'b'), (3, 'c')) t(num, letter))))",
                 "VALUES (1, 'a'), (2, 'b'), (3, 'c')");
 
-        // Test identity preserves order
-        assertQuery(
-                "SELECT * FROM TABLE(identity_function(" +
-                        "    INPUT => TABLE(SELECT * FROM (VALUES 5, 3, 1, 4, 2) t(x) ORDER BY x)))",
+        // Row order out of a table function is not guaranteed, so order the result
+        // explicitly to check that unsorted input comes through unchanged.
+        assertQueryOrdered(
+                "SELECT x FROM TABLE(identity_function(" +
+                        "    INPUT => TABLE(SELECT * FROM (VALUES 5, 3, 1, 4, 2) t(x)))) ORDER BY x",
                 "VALUES 1, 2, 3, 4, 5");
     }
 

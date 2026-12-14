@@ -19,13 +19,15 @@ import com.facebook.presto.tests.AbstractTestQueryFramework;
 import org.testng.annotations.BeforeClass;
 import org.testng.annotations.Test;
 
+import static com.facebook.presto.nativeworker.NativeQueryRunnerUtils.createOrders;
 import static com.facebook.presto.nativeworker.PrestoNativeQueryRunnerUtils.javaHiveQueryRunnerBuilder;
 import static com.facebook.presto.nativeworker.PrestoNativeQueryRunnerUtils.nativeHiveQueryRunnerBuilder;
 import static com.facebook.presto.sidecar.NativeSidecarPluginQueryRunnerUtils.setupNativeSidecarPlugin;
 import static java.lang.Boolean.parseBoolean;
 
 /**
- * Test for exclude_columns table function with native execution using inline VALUES data.
+ * Test for exclude_columns table function with native execution, using inline VALUES data
+ * and the tpch orders table.
  */
 public class TestNativeExcludeColumnsFunction
         extends AbstractTestQueryFramework
@@ -47,7 +49,6 @@ public class TestNativeExcludeColumnsFunction
         if (sidecarEnabled) {
             setupNativeSidecarPlugin(expected);
         }
-        expected.loadFunctionsFromTableFunctionRegistries();
         return expected;
     }
 
@@ -59,6 +60,12 @@ public class TestNativeExcludeColumnsFunction
                 .setStorageFormat(storageFormat)
                 .setAddStorageFormatToPath(true)
                 .build();
+    }
+
+    @Override
+    protected void createTables()
+    {
+        createOrders((QueryRunner) getExpectedQueryRunner(), storageFormat);
     }
 
     @BeforeClass
@@ -114,11 +121,11 @@ public class TestNativeExcludeColumnsFunction
                 "Excluded columns: [foo, bar] not present in the table");
 
         // Test descriptor with types
-        assertQueryFailsExact("SELECT * " +
+        assertQueryFails("SELECT * " +
                         "FROM TABLE(exclude_columns( " +
                         "    input => TABLE(SELECT * FROM (VALUES (1, 'USA', 2, 'United States')) t(nationkey, name, regionkey, comment)), " +
                         "    columns => DESCRIPTOR(nationkey bigint, comment)))",
-                "(2 vs. 1) Descriptor names and types must have the same size: 2 names vs 1 types");
+                "COLUMNS descriptor contains types");
 
         assertQueryFails("SELECT * " +
                         "FROM TABLE(exclude_columns( " +
@@ -192,19 +199,31 @@ public class TestNativeExcludeColumnsFunction
     @Test
     public void testBigInput()
     {
-        // Test with multiple rows to simulate larger input
+        // The 15k-row orders table spans several splits, pages and drivers.
         assertQuery("SELECT * " +
                         "FROM TABLE(exclude_columns( " +
-                        "    input => TABLE(SELECT * FROM (VALUES " +
-                        "        (1, 100, 1000.50, 'O', CAST('1996-01-02' AS DATE), '5-LOW', 'Clerk#000000951', 0, 'nstructions sleep furiously among '), " +
-                        "        (2, 101, 2000.75, 'F', CAST('1996-12-01' AS DATE), '1-URGENT', 'Clerk#000000880', 0, ' foxes. pending accounts at the pending'), " +
-                        "        (3, 102, 3000.25, 'F', CAST('1993-10-14' AS DATE), '5-LOW', 'Clerk#000000955', 0, 'sly final accounts boost. carefully regular ideas cajole carefully')) " +
-                        "        t(orderkey, custkey, totalprice, orderstatus, orderdate, orderpriority, clerk, shippriority, comment)), " +
+                        "    input => TABLE(orders), " +
                         "    columns => DESCRIPTOR(orderstatus, orderdate, orderpriority, clerk, shippriority, comment)))",
-                "SELECT * FROM (VALUES " +
-                        "(1, 100, 1000.50), " +
-                        "(2, 101, 2000.75), " +
-                        "(3, 102, 3000.25)) " +
-                        "t(orderkey, custkey, totalprice)");
+                "SELECT orderkey, custkey, totalprice FROM orders");
+    }
+
+    @Test
+    public void testEmptyInput()
+    {
+        assertQuery("SELECT * " +
+                        "FROM TABLE(exclude_columns( " +
+                        "    input => TABLE(SELECT * FROM orders WHERE false), " +
+                        "    columns => DESCRIPTOR(orderstatus, orderdate, orderpriority, clerk, shippriority, comment)))",
+                "SELECT orderkey, custkey, totalprice FROM orders WHERE false");
+    }
+
+    @Test
+    public void testNullValues()
+    {
+        assertQuery("SELECT * " +
+                        "FROM TABLE(exclude_columns( " +
+                        "    input => TABLE(SELECT * FROM (VALUES (1, CAST(NULL AS bigint), 'x'), (CAST(NULL AS integer), 2, CAST(NULL AS varchar)), (3, CAST(NULL AS bigint), CAST(NULL AS varchar))) t(a, b, c)), " +
+                        "    columns => DESCRIPTOR(b)))",
+                "SELECT * FROM (VALUES (1, 'x'), (CAST(NULL AS integer), CAST(NULL AS varchar)), (3, CAST(NULL AS varchar))) t(a, c)");
     }
 }

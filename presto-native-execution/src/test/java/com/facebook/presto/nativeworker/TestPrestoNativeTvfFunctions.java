@@ -22,12 +22,10 @@ public class TestPrestoNativeTvfFunctions
     @Override
     protected QueryRunner createQueryRunner() throws Exception
     {
-        QueryRunner queryRunner = PrestoNativeQueryRunnerUtils.nativeHiveQueryRunnerBuilder()
+        return PrestoNativeQueryRunnerUtils.nativeHiveQueryRunnerBuilder()
                 .setAddStorageFormatToPath(true)
                 .setLoadTvfPlugin(true)
                 .build();
-        queryRunner.loadFunctionsFromTableFunctionRegistries();
-        return queryRunner;
     }
 
     @Override

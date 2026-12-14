@@ -600,3 +600,74 @@ TEST_F(FunctionMetadataTest, tableFunctionPartitionAndOrderKeys) {
       analyze(makeTable({"missing"}, {})),
       "PARTITION BY column missing is not a column of the table argument");
 }
+
+namespace {
+struct SeenDescriptor {
+  std::vector<std::string> names;
+  std::vector<TypePtr> types;
+};
+
+SeenDescriptor& seenDescriptor() {
+  static SeenDescriptor seen;
+  return seen;
+}
+} // namespace
+
+// A partly typed DESCRIPTOR(a bigint, b) must reach analyze() as a descriptor
+// with types, instead of tripping an internal check on the name/type counts.
+TEST_F(FunctionMetadataTest, tableFunctionPartlyTypedDescriptor) {
+  memory::MemoryManager::testingSetInstance(memory::MemoryManager::Options{});
+  auto pool = memory::MemoryManager::getInstance()->addLeafPool();
+
+  tvf::TableArgumentSpecList arguments;
+  arguments.push_back(
+      std::make_shared<tvf::DescriptorArgumentSpecification>(
+          "COLUMNS", nullptr, /*required=*/true));
+  const std::string name = "presto.default.descriptor_probe";
+  tvf::registerTableFunction(
+      name,
+      arguments,
+      std::make_shared<tvf::GenericTableReturnTypeSpecification>(),
+      [](const std::unordered_map<std::string, std::shared_ptr<tvf::Argument>>&
+             args) {
+        auto descriptor = std::dynamic_pointer_cast<tvf::DescriptorArgument>(
+                              args.at("COLUMNS"))
+                              ->descriptor();
+        seenDescriptor().names = descriptor.names();
+        seenDescriptor().types = descriptor.types();
+        auto analysis = std::make_unique<tvf::TableFunctionAnalysis>();
+        analysis->tableFunctionHandle_ =
+            std::make_shared<ScalarArgProbeHandle>();
+        return analysis;
+      });
+
+  auto analyze =
+      [&](const std::vector<std::pair<std::string, std::string>>& fields) {
+        auto descriptor = std::make_shared<protocol::Descriptor>();
+        for (const auto& [fieldName, type] : fields) {
+          protocol::Field field;
+          field.name = std::make_shared<std::string>(fieldName);
+          if (!type.empty()) {
+            field.type = std::make_shared<std::string>(type);
+          }
+          descriptor->fields.push_back(field);
+        }
+        auto argument = std::make_shared<protocol::DescriptorArgument>();
+        argument->descriptor = descriptor;
+        protocol::ConnectorTableMetadata metadata;
+        metadata.functionName = name;
+        metadata.arguments["COLUMNS"] = argument;
+        json metadataJson;
+        protocol::to_json(metadataJson, metadata);
+        getAnalyzedTableValueFunction(metadataJson.dump(), pool.get());
+      };
+
+  analyze({{"a", "bigint"}, {"b", ""}});
+  EXPECT_EQ(seenDescriptor().names, (std::vector<std::string>{"a", "b"}));
+  ASSERT_EQ(seenDescriptor().types.size(), 2);
+  EXPECT_TRUE(seenDescriptor().types[0]->equivalent(*BIGINT()));
+
+  analyze({{"a", ""}, {"b", ""}});
+  EXPECT_EQ(seenDescriptor().names.size(), 2);
+  EXPECT_TRUE(seenDescriptor().types.empty());
+}

@@ -735,13 +735,22 @@ json getAnalyzedTableValueFunction(
       } else {
         std::vector<std::string> fieldNames;
         std::vector<velox::TypePtr> fieldTypes;
+        bool anyTyped = false;
         for (auto& arg : descriptorArgument->descriptor->fields) {
           fieldNames.push_back(boost::algorithm::to_lower_copy(*arg.name));
-          if (arg.type) {
-            fieldTypes.push_back(parser.parse(*arg.type));
+          anyTyped |= arg.type != nullptr;
+        }
+        for (auto& arg : descriptorArgument->descriptor->fields) {
+          if (anyTyped) {
+            // tvf::Descriptor has either no types or one per name. For a
+            // partly typed DESCRIPTOR(a bigint, b), UNKNOWN stands in for the
+            // missing types so the function still sees that types were given
+            // and can reject them with its own user error, as it does in Java.
+            fieldTypes.push_back(
+                arg.type ? parser.parse(*arg.type) : velox::UNKNOWN());
           }
         }
-        if (fieldTypes.size()) {
+        if (anyTyped) {
           auto functionDescriptor = std::make_shared<tvf::Descriptor>(
               std::move(fieldNames), std::move(fieldTypes));
           functionArg =

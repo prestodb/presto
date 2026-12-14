@@ -67,6 +67,10 @@ class PlanNodeSerdeTest : public testing::Test,
     LOG(INFO) << "\nplan->toString" << plan->toString(true, true) << "\n";
     LOG(INFO) << "\ncopy->toString" << copy->toString(true, true) << "\n";
     ASSERT_EQ(plan->toString(true, true), copy->toString(true, true));
+    // toString() omits the handle, function name, pruneWhenEmpty, required
+    // columns, marker channels and pass-through columns, so compare the
+    // serialized form to detect a field lost in the round trip.
+    ASSERT_EQ(plan->serialize(), copy->serialize());
   }
 
   std::vector<RowVectorPtr> data_;
@@ -108,5 +112,55 @@ TEST_F(PlanNodeSerdeTest, sequence) {
                   .addNode(addTvfNode("sequence", args))
                   .planNode();
   testSerde(plan);
+}
+
+// Exercises every field of the node, including the ones that the plan builder
+// helper leaves empty.
+TEST_F(PlanNodeSerdeTest, allFields) {
+  std::unordered_map<std::string, std::shared_ptr<Argument>> args;
+  args.insert(
+      {"COLUMNS",
+       std::make_shared<DescriptorArgument>(
+           std::make_shared<Descriptor>(std::vector<std::string>{"c0"}))});
+  args.insert({"INPUT", std::make_shared<TableArgument>(type_)});
+  auto base = std::dynamic_pointer_cast<const TableFunctionProcessorNode>(
+      exec::test::PlanBuilder()
+          .values(data_, true)
+          .addNode(addTvfNode("exclude_columns", args))
+          .planNode());
+  ASSERT_NE(base, nullptr);
+
+  auto field = [&](const std::string& name) {
+    return std::make_shared<core::FieldAccessTypedExpr>(
+        type_->findChild(name), name);
+  };
+  const auto kUnsetIndex = static_cast<column_index_t>(-1);
+  auto plan = std::make_shared<TableFunctionProcessorNode>(
+      "tvf",
+      base->functionName(),
+      base->handle(),
+      std::vector<core::FieldAccessTypedExprPtr>{field("c0")},
+      std::vector<core::FieldAccessTypedExprPtr>{field("c1")},
+      std::vector<core::SortOrder>{core::kDescNullsFirst},
+      /*pruneWhenEmpty=*/true,
+      base->outputType(),
+      std::vector<std::vector<column_index_t>>{{0, 2}, {1}},
+      std::vector<std::pair<column_index_t, column_index_t>>{{1, 2}, {0, 1}},
+      std::vector<TableFunctionProcessorNode::PassThroughColumnSpecification>{
+          {true, 0, 0, kUnsetIndex}, {false, 1, 1, 2}, {false, 2, 3, 2}},
+      base->sources());
+  testSerde(plan);
+
+  // The round trip preserves the values, not only the shape.
+  auto copy = std::dynamic_pointer_cast<const TableFunctionProcessorNode>(
+      velox::ISerializable::deserialize<core::PlanNode>(
+          plan->serialize(), pool()));
+  ASSERT_NE(copy, nullptr);
+  ASSERT_EQ(copy->passThroughColumns().size(), 3);
+  EXPECT_EQ(copy->passThroughColumns()[0].indexChannel(), kUnsetIndex);
+  EXPECT_TRUE(copy->passThroughColumns()[0].isPartitioningColumn());
+  EXPECT_EQ(copy->passThroughColumns()[2].outputChannel(), 3);
+  EXPECT_TRUE(copy->pruneWhenEmpty());
+  EXPECT_EQ(copy->markerChannels().size(), 2);
 }
 } // namespace facebook::velox::exec::test

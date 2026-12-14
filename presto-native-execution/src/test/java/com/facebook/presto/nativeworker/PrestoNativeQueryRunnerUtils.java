@@ -349,6 +349,9 @@ public class PrestoNativeQueryRunnerUtils
             if (loadTvfPlugin) {
                 queryRunner.installCoordinatorPlugin(new TvfPlugin());
                 queryRunner.loadTVFProvider("system");
+                // Replace the Java system table functions with the native ones. Callers
+                // such as HiveExternalWorkerQueryRunner never do this themselves.
+                queryRunner.loadFunctionsFromTableFunctionRegistries();
             }
             return queryRunner;
         }

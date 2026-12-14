@@ -14,6 +14,8 @@
 
 #include <gtest/gtest.h>
 
+#include <numeric>
+
 #include "presto_cpp/main/tvf/exec/TableFunctionOperator.h"
 #include "presto_cpp/main/tvf/exec/TableFunctionTranslator.h"
 #include "presto_cpp/main/tvf/functions/TableFunctionsRegistration.h"
@@ -82,5 +84,72 @@ TEST_F(ExcludeColumnsTest, basic) {
       makeConstant(true, 3),
   });
   assertQuery(plan, expected);
+}
+
+namespace {
+std::unordered_map<std::string, std::shared_ptr<Argument>> excludeArgs(
+    const RowTypePtr& type,
+    const std::vector<std::string>& excluded) {
+  std::unordered_map<std::string, std::shared_ptr<Argument>> args;
+  args.insert(
+      {"COLUMNS",
+       std::make_shared<DescriptorArgument>(
+           std::make_shared<Descriptor>(excluded))});
+  args.insert({"INPUT", std::make_shared<TableArgument>(type)});
+  return args;
+}
+} // namespace
+
+TEST_F(ExcludeColumnsTest, nulls) {
+  auto data = makeRowVector({
+      makeNullableFlatVector<int64_t>({1, std::nullopt, 3}),
+      makeNullableFlatVector<int32_t>({std::nullopt, 20, std::nullopt}),
+      makeNullableFlatVector<std::string>({"a", std::nullopt, "c"}),
+  });
+  auto args = excludeArgs(asRowType(data->type()), {"c1"});
+  auto plan = exec::test::PlanBuilder()
+                  .values({data})
+                  .addNode(addTvfNode("exclude_columns", args))
+                  .planNode();
+  assertQuery(
+      plan,
+      makeRowVector({
+          makeNullableFlatVector<int64_t>({1, std::nullopt, 3}),
+          makeNullableFlatVector<std::string>({"a", std::nullopt, "c"}),
+      }));
+}
+
+TEST_F(ExcludeColumnsTest, multipleBatches) {
+  std::vector<RowVectorPtr> batches;
+  std::vector<int64_t> all;
+  for (auto b = 0; b < 3; ++b) {
+    auto values = std::vector<int64_t>(2000);
+    std::iota(values.begin(), values.end(), b * 2000);
+    all.insert(all.end(), values.begin(), values.end());
+    batches.push_back(makeRowVector({
+        makeFlatVector<int64_t>(values),
+        makeFlatVector<int32_t>(2000, [](auto row) { return row; }),
+    }));
+  }
+  auto args = excludeArgs(asRowType(batches[0]->type()), {"c1"});
+  auto plan = exec::test::PlanBuilder()
+                  .values(batches)
+                  .addNode(addTvfNode("exclude_columns", args))
+                  .planNode();
+  assertQuery(plan, makeRowVector({makeFlatVector<int64_t>(all)}));
+}
+
+TEST_F(ExcludeColumnsTest, emptyInput) {
+  auto data = makeRowVector({
+      makeFlatVector<int64_t>({1, 2, 3}),
+      makeFlatVector<int32_t>({10, 20, 30}),
+  });
+  auto args = excludeArgs(asRowType(data->type()), {"c1"});
+  auto plan = exec::test::PlanBuilder()
+                  .values({data})
+                  .filter("c0 < 0")
+                  .addNode(addTvfNode("exclude_columns", args))
+                  .planNode();
+  assertQuery(plan, makeRowVector({makeFlatVector<int64_t>({})}));
 }
 } // namespace facebook::velox::exec::test

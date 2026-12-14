@@ -19,6 +19,7 @@ import com.facebook.presto.tests.AbstractTestQueryFramework;
 import org.testng.annotations.BeforeClass;
 import org.testng.annotations.Test;
 
+import static com.facebook.presto.nativeworker.NativeQueryRunnerUtils.createNation;
 import static com.facebook.presto.nativeworker.PrestoNativeQueryRunnerUtils.javaHiveQueryRunnerBuilder;
 import static com.facebook.presto.nativeworker.PrestoNativeQueryRunnerUtils.nativeHiveQueryRunnerBuilder;
 import static com.facebook.presto.operator.table.Sequence.SequenceFunctionSplit.DEFAULT_SPLIT_SIZE;
@@ -46,7 +47,6 @@ public class TestNativeSequenceFunction
         if (sidecarEnabled) {
             setupNativeSidecarPlugin(expected);
         }
-        expected.loadFunctionsFromTableFunctionRegistries();
         return expected;
     }
 
@@ -58,6 +58,12 @@ public class TestNativeSequenceFunction
                 .setStorageFormat(storageFormat)
                 .setAddStorageFormatToPath(true)
                 .build();
+    }
+
+    @Override
+    protected void createTables()
+    {
+        createNation((QueryRunner) getExpectedQueryRunner());
     }
 
     @BeforeClass
@@ -308,5 +314,116 @@ public class TestNativeSequenceFunction
                         "                    stop => %s," +
                         "                    step => %s)) t(x)", start, stop, step),
                 format("SELECT %s, %s", start, Long.MAX_VALUE - 1));
+    }
+
+    // The UNION ALL tests below cover several LeafTableFunctionOperator split sources in one
+    // query, whose splits are routed to the right operator by plan node id.
+    @Test
+    public void testUnionAllWithMultipleSequences()
+    {
+        assertQuery("SELECT 'Even Numbers' AS sequence_type, num AS value " +
+                        "FROM TABLE(sequence(0, 100, 2)) AS t(num) " +
+                        "UNION ALL " +
+                        "SELECT 'Multiples of 5' AS sequence_type, num AS value " +
+                        "FROM TABLE(sequence(0, 100, 5)) AS t(num) " +
+                        "ORDER BY sequence_type, value",
+                "SELECT 'Even Numbers', x FROM UNNEST(sequence(0, 100, 2)) AS t(x) " +
+                        "UNION ALL " +
+                        "SELECT 'Multiples of 5', x FROM UNNEST(sequence(0, 100, 5)) AS t(x) " +
+                        "ORDER BY 1, 2");
+
+        assertQuery("SELECT 'Even Numbers' AS sequence_type, num AS value " +
+                        "FROM TABLE(sequence(0, 100, 2)) AS t(num) " +
+                        "UNION ALL " +
+                        "SELECT 'Multiples of 5' AS sequence_type, num AS value " +
+                        "FROM TABLE(sequence(0, 100, 5)) AS t(num) " +
+                        "UNION ALL " +
+                        "SELECT 'Multiples of 10' AS sequence_type, num AS value " +
+                        "FROM TABLE(sequence(0, 100, 10)) AS t(num) " +
+                        "ORDER BY sequence_type, value",
+                "SELECT 'Even Numbers', x FROM UNNEST(sequence(0, 100, 2)) AS t(x) " +
+                        "UNION ALL " +
+                        "SELECT 'Multiples of 5', x FROM UNNEST(sequence(0, 100, 5)) AS t(x) " +
+                        "UNION ALL " +
+                        "SELECT 'Multiples of 10', x FROM UNNEST(sequence(0, 100, 10)) AS t(x) " +
+                        "ORDER BY 1, 2");
+    }
+
+    @Test
+    public void testUnionAllWithAggregation()
+    {
+        assertQuery("SELECT sequence_type, COUNT(*) AS cnt, MIN(value) AS min_val, MAX(value) AS max_val " +
+                        "FROM (" +
+                        "  SELECT 'Even Numbers' AS sequence_type, num AS value " +
+                        "  FROM TABLE(sequence(0, 100, 2)) AS t(num) " +
+                        "  UNION ALL " +
+                        "  SELECT 'Odd Numbers' AS sequence_type, num AS value " +
+                        "  FROM TABLE(sequence(1, 99, 2)) AS t(num)" +
+                        ") " +
+                        "GROUP BY sequence_type " +
+                        "ORDER BY sequence_type",
+                "VALUES ('Even Numbers', BIGINT '51', BIGINT '0', BIGINT '100'), " +
+                        "('Odd Numbers', BIGINT '50', BIGINT '1', BIGINT '99')");
+    }
+
+    @Test
+    public void testUnionAllWithLargeSequences()
+    {
+        // Each sequence generates multiple splits.
+        long sequenceLength = DEFAULT_SPLIT_SIZE * 2;
+        long start1 = 0;
+        long step1 = 1;
+        long stop1 = start1 + (sequenceLength - 1) * step1;
+
+        long start2 = 1000000;
+        long step2 = 1;
+        long stop2 = start2 + (sequenceLength - 1) * step2;
+
+        assertQuery(format("SELECT sequence_type, COUNT(*) AS cnt, MIN(value) AS min_val, MAX(value) AS max_val " +
+                                "FROM (" +
+                                "  SELECT 'First' AS sequence_type, num AS value " +
+                                "  FROM TABLE(sequence(%s, %s, %s)) AS t(num) " +
+                                "  UNION ALL " +
+                                "  SELECT 'Second' AS sequence_type, num AS value " +
+                                "  FROM TABLE(sequence(%s, %s, %s)) AS t(num)" +
+                                ") " +
+                                "GROUP BY sequence_type " +
+                                "ORDER BY sequence_type",
+                        start1, stop1, step1, start2, stop2, step2),
+                format("VALUES ('First', BIGINT '%s', BIGINT '%s', BIGINT '%s'), " +
+                                "('Second', BIGINT '%s', BIGINT '%s', BIGINT '%s')",
+                        sequenceLength, start1, stop1, sequenceLength, start2, stop2));
+    }
+
+    @Test
+    public void testUnionAllWithJoin()
+    {
+        assertQuery("SELECT t.name, s.value " +
+                        "FROM nation t " +
+                        "JOIN (" +
+                        "  SELECT num AS value FROM TABLE(sequence(0, 10, 1)) AS t(num) " +
+                        "  UNION ALL " +
+                        "  SELECT num AS value FROM TABLE(sequence(15, 25, 1)) AS t(num)" +
+                        ") s ON t.nationkey = s.value " +
+                        "ORDER BY t.name",
+                "SELECT name, nationkey FROM nation WHERE nationkey <= 10 OR (nationkey >= 15 AND nationkey <= 24) ORDER BY name");
+    }
+
+    @Test
+    public void testMultipleUnionAllBranches()
+    {
+        assertQuery("SELECT type, COUNT(*) AS cnt " +
+                        "FROM (" +
+                        "  SELECT 'A' AS type, num FROM TABLE(sequence(0, 50, 1)) AS t(num) " +
+                        "  UNION ALL " +
+                        "  SELECT 'B' AS type, num FROM TABLE(sequence(0, 30, 1)) AS t(num) " +
+                        "  UNION ALL " +
+                        "  SELECT 'C' AS type, num FROM TABLE(sequence(0, 40, 1)) AS t(num) " +
+                        "  UNION ALL " +
+                        "  SELECT 'D' AS type, num FROM TABLE(sequence(0, 20, 1)) AS t(num)" +
+                        ") " +
+                        "GROUP BY type " +
+                        "ORDER BY type",
+                "VALUES ('A', BIGINT '51'), ('B', BIGINT '31'), ('C', BIGINT '41'), ('D', BIGINT '21')");
     }
 }
