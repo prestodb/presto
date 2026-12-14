@@ -26,7 +26,8 @@ Functions
 
     When casting strings to integer types such as ``TINYINT``, 
     ``SMALLINT``, ``INTEGER``, or ``BIGINT``, leading 
-    and trailing spaces in the string are allowed. See  `Integer <../language/types.html#integer>`_.
+    and trailing spaces in the string are allowed.
+    See :ref:`language/types:Integer`.
 
 
 

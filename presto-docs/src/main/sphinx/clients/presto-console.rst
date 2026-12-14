@@ -19,8 +19,8 @@ Configuration
 The default port is 8080. To configure the Presto service to use a 
 different port, edit the Presto coordinator node's ``config.properties`` 
 file and change the configuration property ``http-server.http.port`` to 
-use a different port number. For more information, see 
-`Config Properties <../installation/deployment.html#config-properties>`_.
+use a different port number.
+For more information, see :ref:`installation/deployment:Config Properties`.
 
 Open the Presto Console
 =======================
