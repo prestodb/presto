@@ -14,6 +14,8 @@
 
 #include "presto_cpp/main/tvf/exec/LeafTableFunctionOperator.h"
 
+#include <glog/logging.h>
+
 #include "velox/common/memory/MemoryArbitrator.h"
 #include "velox/exec/Task.h"
 #include "velox/vector/ComplexVector.h"
@@ -117,7 +119,21 @@ RowVectorPtr LeafTableFunctionOperator::getOutput() {
 
   VELOX_CHECK_EQ(
       result->state(), TableFunctionResult::TableFunctionState::kProcessed);
-  return std::move(result->result());
+  // Operator::getOutput() must return nullptr rather than an empty vector. A
+  // split that produced no rows is abandoned, and the next split is processed.
+  auto output = result->result();
+  if (!output || output->size() == 0) {
+    LOG(WARNING) << "Table function '"
+                 << tableFunctionProcessorNode_->functionName()
+                 << "' returned 0 rows for a split of plan node "
+                 << planNodeId()
+                 << ". Skipping the rest of the split and moving to the next "
+                 << "split.";
+    currentSplit_ = nullptr;
+    splitProcessor_ = nullptr;
+    return nullptr;
+  }
+  return output;
 }
 
 void LeafTableFunctionOperator::reclaim(

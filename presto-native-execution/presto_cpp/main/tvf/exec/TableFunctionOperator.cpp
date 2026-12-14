@@ -16,6 +16,7 @@
 
 #include "presto_cpp/main/tvf/exec/TableFunctionPartition.h"
 
+#include <algorithm>
 #include <limits>
 
 #include "velox/common/memory/MemoryArbitrator.h"
@@ -121,6 +122,13 @@ RowVectorPtr TableFunctionOperator::getOutputFromFunction() {
     validFunctionInput_ = true;
   }
 
+  // All the sources of the partition are consumed, or the partition is empty.
+  const bool hasNoInput = !functionInput_.empty() &&
+      std::all_of(
+          functionInput_.begin(), functionInput_.end(), [](const auto& input) {
+            return input == nullptr;
+          });
+
   auto result = dataProcessor_->apply(functionInput_);
   if (result->state() == TableFunctionResult::TableFunctionState::kFinished) {
     // Skip the rest of this partition processing.
@@ -171,6 +179,12 @@ RowVectorPtr TableFunctionOperator::getOutputFromFunction() {
 
   auto resultRows = result->result();
   if (!resultRows || resultRows->size() == 0) {
+    // After the partition input is consumed, the function is called with only
+    // nullptr inputs. Nothing advances then, so a function that neither
+    // produces output nor finishes or blocks would be called forever.
+    VELOX_USER_CHECK(
+        !hasNoInput,
+        "When function got no input, it should either produce output or return Blocked state");
     return nullptr;
   }
 

@@ -24,6 +24,7 @@ add_executable(
   ExcludeColumnsTest.cpp
   PlanNodeSerdeTest.cpp
   SequenceTest.cpp
+  TableFunctionOperatorTest.cpp
   TableFunctionsInvocationTest.cpp
   Main.cpp
 )
