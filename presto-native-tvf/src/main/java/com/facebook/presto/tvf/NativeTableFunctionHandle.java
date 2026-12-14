@@ -39,10 +39,12 @@ import java.util.Set;
 import static com.facebook.airlift.http.client.JsonBodyGenerator.jsonBodyGenerator;
 import static com.facebook.airlift.http.client.Request.Builder.preparePost;
 import static com.facebook.airlift.json.JsonCodec.listJsonCodec;
+import static com.facebook.presto.spi.StandardErrorCode.GENERIC_INTERNAL_ERROR;
 import static com.facebook.presto.spi.StandardErrorCode.INVALID_ARGUMENTS;
+import static com.facebook.presto.spi.StandardErrorCode.REMOTE_HOST_GONE;
 import static com.facebook.presto.tvf.HttpClientHolder.getHttpClient;
-import static com.facebook.presto.tvf.NativeTVFProvider.extractReasonFromVeloxError;
 import static com.facebook.presto.tvf.NativeTVFProvider.getWorkerLocation;
+import static com.facebook.presto.tvf.NativeTVFProvider.workerFailure;
 import static com.google.common.net.HttpHeaders.ACCEPT;
 import static com.google.common.net.HttpHeaders.CONTENT_TYPE;
 import static com.google.common.net.MediaType.JSON_UTF_8;
@@ -194,7 +196,8 @@ public final class NativeTableFunctionHandle
                 final Request request,
                 final Exception exception)
         {
-            throw new PrestoException(INVALID_ARGUMENTS,
+            // The request did not complete, for example the connection was refused or timed out.
+            throw new PrestoException(REMOTE_HOST_GONE,
                     "Failed to get splits: " + exception.getMessage(),
                     exception);
         }
@@ -218,10 +221,8 @@ public final class NativeTableFunctionHandle
                                 UTF_8));
 
                 if (response.getStatusCode() != HTTP_OK) {
-                    String errorMessage =
-                            extractReasonFromVeloxError(body);
-                    throw new PrestoException(INVALID_ARGUMENTS,
-                            errorMessage);
+                    throw workerFailure(INVALID_ARGUMENTS,
+                            response.getStatusCode(), body);
                 }
                 return codec.fromJson(body);
             }
@@ -229,12 +230,12 @@ public final class NativeTableFunctionHandle
                 throw e;
             }
             catch (IOException e) {
-                throw new PrestoException(INVALID_ARGUMENTS,
+                throw new PrestoException(REMOTE_HOST_GONE,
                         "Failed to read response: " + e.getMessage(),
                         e);
             }
             catch (Exception e) {
-                throw new PrestoException(INVALID_ARGUMENTS,
+                throw new PrestoException(GENERIC_INTERNAL_ERROR,
                         "Failed to parse response: " + e.getMessage(),
                         e);
             }

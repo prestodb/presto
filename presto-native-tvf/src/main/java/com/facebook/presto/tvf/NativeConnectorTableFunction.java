@@ -51,9 +51,11 @@ import java.util.Map;
 import static com.facebook.airlift.http.client.JsonBodyGenerator.jsonBodyGenerator;
 import static com.facebook.airlift.http.client.Request.Builder.preparePost;
 import static com.facebook.presto.common.block.BlockSerdeUtil.writeBlock;
+import static com.facebook.presto.spi.StandardErrorCode.GENERIC_INTERNAL_ERROR;
+import static com.facebook.presto.spi.StandardErrorCode.REMOTE_HOST_GONE;
 import static com.facebook.presto.spi.StandardErrorCode.TABLE_FUNCTION_ANALYSIS_FAILED;
-import static com.facebook.presto.tvf.NativeTVFProvider.extractReasonFromVeloxError;
 import static com.facebook.presto.tvf.NativeTVFProvider.getWorkerLocation;
+import static com.facebook.presto.tvf.NativeTVFProvider.workerFailure;
 import static com.fasterxml.jackson.core.Base64Variants.MIME_NO_LINEFEEDS;
 import static com.google.common.net.HttpHeaders.ACCEPT;
 import static com.google.common.net.HttpHeaders.CONTENT_TYPE;
@@ -260,8 +262,9 @@ public final class NativeConnectorTableFunction
                 final Request request,
                 final Exception exception)
         {
+            // The request did not complete, for example the connection was refused or timed out.
             throw new PrestoException(
-                    TABLE_FUNCTION_ANALYSIS_FAILED,
+                    REMOTE_HOST_GONE,
                     "Failed to analyze function: "
                             + exception.getMessage(),
                     exception);
@@ -286,11 +289,10 @@ public final class NativeConnectorTableFunction
                                 UTF_8));
 
                 if (response.getStatusCode() != HTTP_OK) {
-                    String errorMessage =
-                            extractReasonFromVeloxError(body);
-                    throw new PrestoException(
+                    throw workerFailure(
                             TABLE_FUNCTION_ANALYSIS_FAILED,
-                            errorMessage);
+                            response.getStatusCode(),
+                            body);
                 }
 
                 return codec.fromJson(body)
@@ -301,13 +303,13 @@ public final class NativeConnectorTableFunction
             }
             catch (IOException e) {
                 throw new PrestoException(
-                        TABLE_FUNCTION_ANALYSIS_FAILED,
+                        REMOTE_HOST_GONE,
                         "Failed to read response: " + e.getMessage(),
                         e);
             }
             catch (Exception e) {
                 throw new PrestoException(
-                        TABLE_FUNCTION_ANALYSIS_FAILED,
+                        GENERIC_INTERNAL_ERROR,
                         "Failed to parse response: " + e.getMessage(),
                         e);
             }

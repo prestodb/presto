@@ -14,6 +14,7 @@
 package com.facebook.presto.tvf;
 
 import com.facebook.airlift.bootstrap.Bootstrap;
+import com.facebook.airlift.bootstrap.LifeCycleManager;
 import com.facebook.airlift.http.client.HttpClient;
 import com.facebook.presto.spi.function.TableFunctionHandleResolver;
 import com.facebook.presto.spi.function.TableFunctionSplitResolver;
@@ -106,10 +107,25 @@ public final class NativeTVFProviderFactory
             Key<HttpClient> httpClientKey = Key.get(
                     HttpClient.class,
                     ForWorkerInfo.class);
-            HttpClientHolder.setHttpClient(
-                    injector.getInstance(httpClientKey));
+            HttpClient httpClient = injector.getInstance(httpClientKey);
+            HttpClientHolder.setHttpClient(httpClient);
 
-            return injector.getInstance(NativeTVFProvider.class);
+            // The bootstrap owns the HTTP client. Stop it when the provider is closed.
+            LifeCycleManager lifeCycleManager =
+                    injector.getInstance(LifeCycleManager.class);
+            NativeTVFProvider provider =
+                    injector.getInstance(NativeTVFProvider.class);
+            provider.setCloseAction(() -> {
+                HttpClientHolder.clearHttpClient(httpClient);
+                try {
+                    lifeCycleManager.stop();
+                }
+                catch (Exception e) {
+                    throwIfUnchecked(e);
+                    throw new RuntimeException(e);
+                }
+            });
+            return provider;
         }
         catch (Exception e) {
             throwIfUnchecked(e);

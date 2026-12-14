@@ -24,6 +24,7 @@ import com.facebook.presto.functionNamespace.execution.SqlFunctionExecutors;
 import com.facebook.presto.functionNamespace.testing.InMemoryFunctionNamespaceManager;
 import com.facebook.presto.operator.scalar.BuiltInScalarFunctionImplementation;
 import com.facebook.presto.operator.scalar.CustomFunctions;
+import com.facebook.presto.spi.ConnectorId;
 import com.facebook.presto.spi.function.FunctionHandle;
 import com.facebook.presto.spi.function.FunctionImplementationType;
 import com.facebook.presto.spi.function.Parameter;
@@ -35,22 +36,33 @@ import com.facebook.presto.spi.function.SqlFunctionId;
 import com.facebook.presto.spi.function.SqlFunctionVisibility;
 import com.facebook.presto.spi.function.SqlInvokedFunction;
 import com.facebook.presto.spi.function.SqlType;
+import com.facebook.presto.spi.function.TableFunctionHandleResolver;
+import com.facebook.presto.spi.function.TableFunctionSplitResolver;
 import com.facebook.presto.spi.function.TypeVariableConstraint;
+import com.facebook.presto.spi.function.table.ConnectorTableFunction;
+import com.facebook.presto.spi.function.table.TableFunctionMetadata;
+import com.facebook.presto.spi.tvf.TVFProvider;
+import com.facebook.presto.spi.tvf.TVFProviderContext;
+import com.facebook.presto.spi.tvf.TVFProviderFactory;
 import com.facebook.presto.sql.analyzer.TypeSignatureProvider;
 import com.facebook.presto.sql.relational.FunctionResolution;
 import com.facebook.presto.sql.tree.QualifiedName;
+import com.facebook.presto.testing.TestingNodeManager;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import org.testng.annotations.Test;
 
 import java.lang.invoke.MethodHandles;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
 import static com.facebook.presto.SessionTestUtils.TEST_SESSION;
 import static com.facebook.presto.SystemSessionProperties.EXPERIMENTAL_FUNCTIONS_ENABLED;
+import static com.facebook.presto.common.AuthClientConfigs.defaultAuthClientConfigs;
 import static com.facebook.presto.common.function.OperatorType.CAST;
 import static com.facebook.presto.common.function.OperatorType.SATURATED_FLOOR_CAST;
 import static com.facebook.presto.common.function.OperatorType.tryGetOperatorType;
@@ -58,6 +70,8 @@ import static com.facebook.presto.common.type.BigintType.BIGINT;
 import static com.facebook.presto.common.type.HyperLogLogType.HYPER_LOG_LOG;
 import static com.facebook.presto.common.type.TimestampWithTimeZoneType.TIMESTAMP_WITH_TIME_ZONE;
 import static com.facebook.presto.common.type.TypeSignature.parseTypeSignature;
+import static com.facebook.presto.connector.tvf.TestingTableFunctions.TestConnectorTableFunction;
+import static com.facebook.presto.connector.tvf.TestingTableFunctions.TestConnectorTableFunction2;
 import static com.facebook.presto.metadata.FunctionAndTypeManager.createTestFunctionAndTypeManager;
 import static com.facebook.presto.operator.scalar.ScalarFunctionImplementationChoice.ArgumentProperty.valueTypeArgumentProperty;
 import static com.facebook.presto.operator.scalar.ScalarFunctionImplementationChoice.NullConvention.RETURN_NULL_ON_NULL;
@@ -73,16 +87,198 @@ import static com.facebook.presto.testing.TestingSession.testSessionBuilder;
 import static com.facebook.presto.tpch.TpchMetadata.TINY_SCHEMA_NAME;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.collect.Lists.transform;
+import static com.google.common.io.MoreFiles.deleteRecursively;
+import static com.google.common.io.RecursiveDeleteOption.ALLOW_INSECURE;
 import static java.lang.String.format;
 import static java.util.Collections.nCopies;
 import static java.util.stream.Collectors.toList;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertNotNull;
+import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.fail;
 
 public class TestFunctionAndTypeManager
 {
+    @Test
+    public void testFailedTvfProviderKeepsExistingTableFunctions()
+    {
+        FunctionAndTypeManager functionAndTypeManager = createTestFunctionAndTypeManager();
+        // The Java system table functions are replaced by the native ones, but only after the native ones were fetched.
+        functionAndTypeManager.getTableFunctionRegistry().addTableFunctions(new ConnectorId("system"), ImmutableList.of(new TestConnectorTableFunction()));
+        loadTvfProvider(functionAndTypeManager, () -> {
+            throw new IllegalStateException("no worker");
+        });
+
+        assertThatThrownBy(functionAndTypeManager::loadFunctionsFromTableFunctionRegistries)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("no worker");
+
+        assertNotNull(resolveSystemTableFunction(functionAndTypeManager, "test_function"));
+    }
+
+    @Test
+    public void testTvfProviderReplacesSystemTableFunctions()
+    {
+        FunctionAndTypeManager functionAndTypeManager = createTestFunctionAndTypeManager();
+        functionAndTypeManager.getTableFunctionRegistry().addTableFunctions(new ConnectorId("system"), ImmutableList.of(new TestConnectorTableFunction()));
+        loadTvfProvider(functionAndTypeManager, () -> ImmutableList.of(new TestConnectorTableFunction2()));
+
+        functionAndTypeManager.loadFunctionsFromTableFunctionRegistries();
+
+        assertNull(resolveSystemTableFunction(functionAndTypeManager, "test_function"));
+        assertNotNull(resolveSystemTableFunction(functionAndTypeManager, "test_function2"));
+    }
+
+    @Test
+    public void testDuplicateTvfProviderFactory()
+    {
+        FunctionAndTypeManager functionAndTypeManager = createTestFunctionAndTypeManager();
+        functionAndTypeManager.addTVFProviderFactory(new TestingTVFProviderFactory(() -> ImmutableList.of()));
+
+        assertThatThrownBy(() -> functionAndTypeManager.addTVFProviderFactory(new TestingTVFProviderFactory(() -> ImmutableList.of())))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("TVF provider 'system' is already registered");
+    }
+
+    private static void loadTvfProvider(FunctionAndTypeManager functionAndTypeManager, TVFProvider provider)
+    {
+        functionAndTypeManager.addTVFProviderFactory(new TestingTVFProviderFactory(provider));
+        TestingNodeManager nodeManager = new TestingNodeManager();
+        functionAndTypeManager.loadTVFProvider("system", nodeManager, defaultAuthClientConfigs(nodeManager.getCurrentNode().getNodeIdentifier()));
+    }
+
+    private static TableFunctionMetadata resolveSystemTableFunction(FunctionAndTypeManager functionAndTypeManager, String name)
+    {
+        Session session = testSessionBuilder().setCatalog("system").setSchema("system").build();
+        return functionAndTypeManager.getTableFunctionRegistry().resolve(session, QualifiedName.of(name));
+    }
+
+    @Test
+    public void testLoadTvfProvidersReadsConfiguration()
+            throws Exception
+    {
+        Path configurationDirectory = Files.createTempDirectory("tvf-providers");
+        try {
+            // The configuration of a provider is optional, and is looked up by the name of the provider.
+            FunctionAndTypeManager withoutFile = createTestFunctionAndTypeManager();
+            TestingTVFProviderFactory factoryWithoutFile = new TestingTVFProviderFactory(() -> ImmutableList.of());
+            withoutFile.addTVFProviderFactory(factoryWithoutFile);
+            loadTvfProviders(withoutFile, configurationDirectory);
+            assertEquals(factoryWithoutFile.getConfig(), ImmutableMap.of());
+
+            Files.write(configurationDirectory.resolve("system.properties"), ImmutableList.of("worker.http-client.request-timeout=5s", "worker.http-client.max-connections=7"));
+            FunctionAndTypeManager withFile = createTestFunctionAndTypeManager();
+            TestingTVFProviderFactory factoryWithFile = new TestingTVFProviderFactory(() -> ImmutableList.of());
+            withFile.addTVFProviderFactory(factoryWithFile);
+            loadTvfProviders(withFile, configurationDirectory);
+            assertEquals(factoryWithFile.getConfig(), ImmutableMap.of(
+                    "worker.http-client.request-timeout", "5s",
+                    "worker.http-client.max-connections", "7"));
+        }
+        finally {
+            deleteRecursively(configurationDirectory, ALLOW_INSECURE);
+        }
+    }
+
+    @Test
+    public void testShutdownClosesTvfProviders()
+    {
+        FunctionAndTypeManager functionAndTypeManager = createTestFunctionAndTypeManager();
+        ClosableTVFProvider provider = new ClosableTVFProvider();
+        loadTvfProvider(functionAndTypeManager, provider);
+
+        functionAndTypeManager.shutdownTVFProviders();
+
+        assertEquals(provider.closes, 1);
+    }
+
+    @Test
+    public void testShutdownContinuesAfterFailingToCloseTvfProvider()
+    {
+        FunctionAndTypeManager functionAndTypeManager = createTestFunctionAndTypeManager();
+        ClosableTVFProvider provider = new ClosableTVFProvider();
+        provider.failOnClose = true;
+        loadTvfProvider(functionAndTypeManager, provider);
+
+        functionAndTypeManager.shutdownTVFProviders();
+
+        assertEquals(provider.closes, 1);
+    }
+
+    private static void loadTvfProviders(FunctionAndTypeManager functionAndTypeManager, Path configurationDirectory)
+    {
+        TestingNodeManager nodeManager = new TestingNodeManager();
+        functionAndTypeManager.loadTVFProviders(nodeManager, defaultAuthClientConfigs(nodeManager.getCurrentNode().getNodeIdentifier()), configurationDirectory.toFile());
+    }
+
+    private static class ClosableTVFProvider
+            implements TVFProvider, AutoCloseable
+    {
+        private int closes;
+        private boolean failOnClose;
+
+        @Override
+        public List<ConnectorTableFunction> getTableFunctions()
+        {
+            return ImmutableList.of();
+        }
+
+        @Override
+        public void close()
+                throws Exception
+        {
+            closes++;
+            if (failOnClose) {
+                throw new Exception("failed to close");
+            }
+        }
+    }
+
+    private static class TestingTVFProviderFactory
+            implements TVFProviderFactory
+    {
+        private final TVFProvider provider;
+        private Map<String, String> config;
+
+        private TestingTVFProviderFactory(TVFProvider provider)
+        {
+            this.provider = provider;
+        }
+
+        @Override
+        public TVFProvider createTVFProvider(Map<String, String> config, TVFProviderContext context)
+        {
+            this.config = config;
+            return provider;
+        }
+
+        private Map<String, String> getConfig()
+        {
+            return config;
+        }
+
+        @Override
+        public TableFunctionHandleResolver getTableFunctionHandleResolver()
+        {
+            return ImmutableSet::of;
+        }
+
+        @Override
+        public TableFunctionSplitResolver getTableFunctionSplitResolver()
+        {
+            return ImmutableSet::of;
+        }
+
+        @Override
+        public String getName()
+        {
+            return "system";
+        }
+    }
+
     @Test
     public void testIdentityCast()
     {

@@ -58,6 +58,7 @@ import com.facebook.presto.spi.function.SqlFunctionHandle;
 import com.facebook.presto.spi.function.SqlFunctionId;
 import com.facebook.presto.spi.function.SqlFunctionSupplier;
 import com.facebook.presto.spi.function.SqlInvokedFunction;
+import com.facebook.presto.spi.function.table.ConnectorTableFunction;
 import com.facebook.presto.spi.function.table.ConnectorTableFunctionHandle;
 import com.facebook.presto.spi.function.table.TableFunctionMetadata;
 import com.facebook.presto.spi.function.table.TableFunctionProcessorProvider;
@@ -88,10 +89,16 @@ import com.google.common.collect.ImmutableSet;
 import com.google.common.util.concurrent.UncheckedExecutionException;
 import com.google.errorprone.annotations.ThreadSafe;
 import jakarta.annotation.Nullable;
+import jakarta.annotation.PreDestroy;
 import jakarta.inject.Inject;
 import org.weakref.jmx.Managed;
 import org.weakref.jmx.Nested;
 
+import java.io.File;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -132,6 +139,7 @@ import static com.facebook.presto.sql.planner.LiteralEncoder.MAGIC_LITERAL_FUNCT
 import static com.facebook.presto.sql.planner.LiteralEncoder.getMagicLiteralFunctionSignature;
 import static com.facebook.presto.transaction.InMemoryTransactionManager.createTestTransactionManager;
 import static com.facebook.presto.type.TypeUtils.resolveTypes;
+import static com.facebook.presto.util.PropertiesUtil.loadProperties;
 import static com.google.common.base.MoreObjects.toStringHelper;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkState;
@@ -154,6 +162,7 @@ public class FunctionAndTypeManager
 {
     private static final Pattern DEFAULT_NAMESPACE_PREFIX_PATTERN = Pattern.compile("[a-z]+\\.[a-z]+");
     private static final Logger log = Logger.get(FunctionAndTypeManager.class);
+    private static final Path TVF_PROVIDER_CONFIGURATION_DIRECTORY = Paths.get("etc/tvf-providers/");
     private final TransactionManager transactionManager;
     private final TableFunctionRegistry tableFunctionRegistry;
     private final BlockEncodingSerde blockEncodingSerde;
@@ -459,10 +468,15 @@ public class FunctionAndTypeManager
 
     public void loadTVFProvider(String tvfProviderName, NodeManager nodeManager, AuthClientConfigs authClientConfigs)
     {
+        loadTVFProvider(tvfProviderName, ImmutableMap.of(), nodeManager, authClientConfigs);
+    }
+
+    public void loadTVFProvider(String tvfProviderName, Map<String, String> config, NodeManager nodeManager, AuthClientConfigs authClientConfigs)
+    {
         requireNonNull(tvfProviderName, "tvfProviderName is null");
         TVFProviderFactory factory = tvfProviderFactories.get(tvfProviderName);
         checkState(factory != null, "No factory for tvf provider %s", tvfProviderName);
-        TVFProvider tvfProvider = factory.createTVFProvider(ImmutableMap.of(), new TVFProviderContext(nodeManager, this, authClientConfigs));
+        TVFProvider tvfProvider = factory.createTVFProvider(ImmutableMap.copyOf(config), new TVFProviderContext(nodeManager, this, authClientConfigs));
 
         if (tvfProviders.putIfAbsent(new ConnectorId(tvfProviderName), tvfProvider) != null) {
             throw new IllegalArgumentException(format("TVF provider [%s] is already registered", tvfProvider));
@@ -471,8 +485,42 @@ public class FunctionAndTypeManager
 
     public void loadTVFProviders(NodeManager nodeManager, AuthClientConfigs authClientConfigs)
     {
+        loadTVFProviders(nodeManager, authClientConfigs, TVF_PROVIDER_CONFIGURATION_DIRECTORY.toFile());
+    }
+
+    /**
+     * Loads each registered TVF provider with the optional configuration in {@code <configurationDirectory>/<name>.properties}.
+     * A provider without a file is loaded with an empty configuration.
+     */
+    public void loadTVFProviders(NodeManager nodeManager, AuthClientConfigs authClientConfigs, File configurationDirectory)
+    {
         for (String tvfProviderName : tvfProviderFactories.keySet()) {
-            loadTVFProvider(tvfProviderName, nodeManager, authClientConfigs);
+            File configurationFile = configurationDirectory.toPath().resolve(tvfProviderName + ".properties").toFile();
+            Map<String, String> config = ImmutableMap.of();
+            if (configurationFile.isFile()) {
+                try {
+                    config = loadProperties(configurationFile);
+                }
+                catch (IOException e) {
+                    throw new UncheckedIOException("Failed to read TVF provider configuration " + configurationFile, e);
+                }
+            }
+            loadTVFProvider(tvfProviderName, config, nodeManager, authClientConfigs);
+        }
+    }
+
+    @PreDestroy
+    public void shutdownTVFProviders()
+    {
+        for (TVFProvider tvfProvider : tvfProviders.values()) {
+            if (tvfProvider instanceof AutoCloseable) {
+                try {
+                    ((AutoCloseable) tvfProvider).close();
+                }
+                catch (Exception e) {
+                    log.warn(e, "Failed to close TVF provider");
+                }
+            }
         }
     }
 
@@ -598,12 +646,14 @@ public class FunctionAndTypeManager
     public void loadFunctionsFromTableFunctionRegistries()
     {
         for (ConnectorId connectorId : tvfProviders.keySet()) {
+            // Fetch before removing anything, so that a provider that fails leaves the existing table functions in place.
+            List<ConnectorTableFunction> functions = tvfProviders.get(connectorId).getTableFunctions();
             // In terms of the NativeTVFProvider, you want it to act similarly to the system connector table functions, hence we replace the Java loaded system connector table functions.
             // This is only enforced when TVF plugin is loaded and only in native clusters.
             if (connectorId.getCatalogName().equals("system")) {
                 tableFunctionRegistry.removeTableFunctions(connectorId);
             }
-            tableFunctionRegistry.addTableFunctions(connectorId, tvfProviders.get(connectorId).getTableFunctions());
+            tableFunctionRegistry.addTableFunctions(connectorId, functions);
         }
     }
 

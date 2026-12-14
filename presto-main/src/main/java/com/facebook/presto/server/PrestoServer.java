@@ -249,15 +249,26 @@ public class PrestoServer
             PluginNodeManager pluginNodeManager = new PluginNodeManager(nodeManager, nodeInfo.getEnvironment());
             planCheckerProviderManager.loadPlanCheckerProviders(pluginNodeManager, authClientConfigs);
 
-            injector.getInstance(FunctionAndTypeManager.class).loadTVFProviders(pluginNodeManager, authClientConfigs);
+            boolean nativeTableFunctionsEnabled = injector.getInstance(FeaturesConfig.class).isNativeTableFunctionsEnabled();
+            if (nativeTableFunctionsEnabled) {
+                injector.getInstance(FunctionAndTypeManager.class).loadTVFProviders(pluginNodeManager, authClientConfigs);
+            }
 
             injector.getInstance(ClientRequestFilterManager.class).loadClientRequestFilters();
             injector.getInstance(ExpressionOptimizerManager.class).loadExpressionOptimizerFactories(authClientConfigs);
 
             injector.getInstance(FunctionAndTypeManager.class)
                     .getBuiltInPluginFunctionNamespaceManager().triggerConflictCheckWithBuiltInFunctions();
-            injector.getInstance(FunctionAndTypeManager.class)
-                    .loadFunctionsFromTableFunctionRegistries();
+            if (nativeTableFunctionsEnabled) {
+                try {
+                    injector.getInstance(FunctionAndTypeManager.class).loadFunctionsFromTableFunctionRegistries();
+                }
+                catch (Exception e) {
+                    // Table functions are not needed to serve other queries, for example no worker may have registered yet,
+                    // or an older worker may not have the endpoint during a rolling upgrade. Keep the existing table functions.
+                    log.error(e, "Failed to load table functions from the native workers. Native table functions are unavailable.");
+                }
+            }
 
             startAssociatedProcesses(injector);
 

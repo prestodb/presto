@@ -20,7 +20,7 @@ import com.facebook.airlift.http.client.HttpClient;
  */
 public final class HttpClientHolder
 {
-    private static HttpClient httpClient;
+    private static volatile HttpClient httpClient;
 
     /**
      * Private constructor to prevent instantiation.
@@ -34,10 +34,24 @@ public final class HttpClientHolder
      *
      * @param httpClient the HTTP client
      */
-    public static void setHttpClient(
+    public static synchronized void setHttpClient(
             @ForWorkerInfo final HttpClient httpClient)
     {
         HttpClientHolder.httpClient = httpClient;
+    }
+
+    /**
+     * Clears the HTTP client if it is the given one. A client that was
+     * replaced by a newer one is left in place.
+     *
+     * @param closedClient the client that is no longer usable
+     */
+    public static synchronized void clearHttpClient(
+            final HttpClient closedClient)
+    {
+        if (httpClient == closedClient) {
+            httpClient = null;
+        }
     }
 
     /**

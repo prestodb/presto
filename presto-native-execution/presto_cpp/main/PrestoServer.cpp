@@ -696,7 +696,15 @@ void PrestoServer::registerHttpEndpoints() {
       [](proxygen::HTTPMessage* /*message*/,
          const std::vector<std::unique_ptr<folly::IOBuf>>& /*body*/,
          proxygen::ResponseHandler* downstream) {
-        http::sendOkResponse(downstream, getTableValuedFunctionsMetadata());
+        // The metadata can fail to build, for example for a function name
+        // without a catalog and schema. An exception that escapes this handler
+        // terminates the worker, as the HTTP callback runs in a noexcept
+        // context.
+        try {
+          http::sendOkResponse(downstream, getTableValuedFunctionsMetadata());
+        } catch (const std::exception& ex) {
+          http::sendErrorResponse(downstream, ex.what());
+        }
       });
   httpServer_->registerPost(
       "/v1/tvf/analyze",
@@ -710,6 +718,11 @@ void PrestoServer::registerHttpEndpoints() {
               getAnalyzedTableValueFunction(
                   util::extractMessageBody(body),
                   server->nativeWorkerPool_.get()));
+        } catch (const velox::VeloxUserError& ex) {
+          // The request is invalid, for example invalid table function
+          // arguments. The coordinator reports it as an error of the user,
+          // unlike any other failure of the worker.
+          http::sendErrorResponse(downstream, ex.what(), http::kHttpBadRequest);
         } catch (const std::exception& ex) {
           http::sendErrorResponse(downstream, ex.what());
         }
@@ -726,6 +739,11 @@ void PrestoServer::registerHttpEndpoints() {
               getSplits(
                   util::extractMessageBody(body),
                   server->nativeWorkerPool_.get()));
+        } catch (const velox::VeloxUserError& ex) {
+          // The request is invalid, for example invalid table function
+          // arguments. The coordinator reports it as an error of the user,
+          // unlike any other failure of the worker.
+          http::sendErrorResponse(downstream, ex.what(), http::kHttpBadRequest);
         } catch (const std::exception& ex) {
           http::sendErrorResponse(downstream, ex.what());
         }
