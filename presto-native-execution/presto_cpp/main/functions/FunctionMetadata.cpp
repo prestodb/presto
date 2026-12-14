@@ -605,6 +605,12 @@ getRequiredColumns(const tvf::TableFunctionAnalysis* tableFunctionAnalysis) {
 protocol::NativeTableFunctionHandle buildNativeTableFunctionHandle(
     const TableFunctionHandlePtr tableFunctionHandle,
     const std::string& functionName) {
+  // The SPI does not require analyze() to set the handle, so a plugin can leave
+  // it null. Fail the query instead of dereferencing it.
+  VELOX_USER_CHECK_NOT_NULL(
+      tableFunctionHandle,
+      "Table function {} analyze() returned no table function handle",
+      functionName);
   protocol::NativeTableFunctionHandle handle;
   handle.functionName = functionName;
   handle.serializedTableFunctionHandle =
@@ -616,6 +622,10 @@ protocol::NativeTableFunctionAnalysis getNativeTableFunctionAnalysis(
     std::string functionName,
     std::unordered_map<std::string, std::shared_ptr<tvf::Argument>> args) {
   auto tableFunctionAnalysis = tvf::TableFunction::analyze(functionName, args);
+  VELOX_USER_CHECK_NOT_NULL(
+      tableFunctionAnalysis,
+      "Table function {} analyze() returned no analysis",
+      functionName);
   protocol::NativeTableFunctionAnalysis nativeTableFunctionAnalysis;
   nativeTableFunctionAnalysis.requiredColumns =
       getRequiredColumns(tableFunctionAnalysis.get());
@@ -628,6 +638,29 @@ protocol::NativeTableFunctionAnalysis getNativeTableFunctionAnalysis(
   nativeTableFunctionAnalysis.handle = buildNativeTableFunctionHandle(
       tableFunctionAnalysis->tableFunctionHandle(), functionName);
   return nativeTableFunctionAnalysis;
+}
+
+// Resolves a PARTITION BY / ORDER BY column name sent by the coordinator to a
+// field access on the table argument's row type. The coordinator sends the
+// identifier text, which is quoted when it needed delimiting. Field names on
+// this side are lower-cased, so the key is too.
+static velox::core::FieldAccessTypedExprPtr toKeyFieldAccess(
+    const velox::RowTypePtr& rowType,
+    const std::string& keyName,
+    const std::string& clause) {
+  std::string name = keyName;
+  if (name.size() >= 2 && name.front() == '"' && name.back() == '"') {
+    name = name.substr(1, name.size() - 2);
+  }
+  name = boost::algorithm::to_lower_copy(name);
+  auto index = rowType->getChildIdxIfExists(name);
+  VELOX_USER_CHECK(
+      index.has_value(),
+      "{} column {} is not a column of the table argument",
+      clause,
+      keyName);
+  return std::make_shared<velox::core::FieldAccessTypedExpr>(
+      rowType->childAt(index.value()), name);
 }
 
 json getAnalyzedTableValueFunction(
@@ -672,8 +705,25 @@ json getAnalyzedTableValueFunction(
         }
         fieldTypes.push_back(parser.parse(*arg.type));
       }
+      auto rowType = ROW(std::move(fieldNames), std::move(fieldTypes));
+      std::vector<velox::core::FieldAccessTypedExprPtr> partitionKeys;
+      for (const auto& key : tableArgument->partitionBy) {
+        partitionKeys.push_back(toKeyFieldAccess(rowType, key, "PARTITION BY"));
+      }
+      // The coordinator sends only the ORDER BY column names, not the sort
+      // direction, so analyze() sees the default ascending nulls-last order.
+      // The executed plan carries the real ordering.
+      std::vector<velox::core::FieldAccessTypedExprPtr> sortingKeys;
+      std::vector<velox::core::SortOrder> sortingOrders;
+      for (const auto& key : tableArgument->orderBy) {
+        sortingKeys.push_back(toKeyFieldAccess(rowType, key, "ORDER BY"));
+        sortingOrders.push_back(velox::core::kAscNullsLast);
+      }
       functionArg = std::make_shared<tvf::TableArgument>(
-          ROW(std::move(fieldNames), std::move(fieldTypes)));
+          rowType,
+          std::move(partitionKeys),
+          std::move(sortingKeys),
+          std::move(sortingOrders));
     } else if (
         auto descriptorArgument =
             std::dynamic_pointer_cast<protocol::DescriptorArgument>(

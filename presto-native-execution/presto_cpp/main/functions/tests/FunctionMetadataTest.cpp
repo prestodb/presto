@@ -22,6 +22,7 @@
 #include "presto_cpp/main/tvf/spi/TableFunction.h"
 #include "presto_cpp/main/types/VeloxToPrestoExpr.h"
 #include "presto_cpp/main/types/tests/TestUtils.h"
+#include "velox/common/base/tests/GTestUtils.h"
 #include "velox/core/Expressions.h"
 #include "velox/expression/VectorFunction.h"
 #include "velox/expression/rpc/AsyncRPCFunctionRegistry.h"
@@ -476,4 +477,126 @@ TEST_F(FunctionMetadataTest, tableFunctionScalarArgumentTypes) {
       seen.values.at("D")->as<ConstantVector<int32_t>>()->valueAt(0), 18262);
   EXPECT_EQ(
       seen.values.at("N")->as<ConstantVector<int64_t>>()->valueAt(0), 150);
+}
+
+// analyze() may return null, or an analysis without a table function handle.
+// Either must surface as a user error, not dereference a null pointer.
+TEST_F(FunctionMetadataTest, tableFunctionNullAnalysisOrHandle) {
+  memory::MemoryManager::testingSetInstance(memory::MemoryManager::Options{});
+  auto pool = memory::MemoryManager::getInstance()->addLeafPool();
+
+  auto analyzeJson = [&](const std::string& name) {
+    protocol::ConnectorTableMetadata metadata;
+    metadata.functionName = name;
+    json metadataJson;
+    protocol::to_json(metadataJson, metadata);
+    return metadataJson.dump();
+  };
+
+  const std::string nullAnalysis = "presto.default.null_analysis_tvf";
+  tvf::registerTableFunction(
+      nullAnalysis,
+      {},
+      std::make_shared<tvf::GenericTableReturnTypeSpecification>(),
+      [](const auto&) { return nullptr; });
+  VELOX_ASSERT_USER_THROW(
+      getAnalyzedTableValueFunction(analyzeJson(nullAnalysis), pool.get()),
+      "analyze() returned no analysis");
+
+  const std::string nullHandle = "presto.default.null_handle_tvf";
+  tvf::registerTableFunction(
+      nullHandle,
+      {},
+      std::make_shared<tvf::GenericTableReturnTypeSpecification>(),
+      [](const auto&) {
+        return std::make_unique<tvf::TableFunctionAnalysis>();
+      });
+  VELOX_ASSERT_USER_THROW(
+      getAnalyzedTableValueFunction(analyzeJson(nullHandle), pool.get()),
+      "analyze() returned no table function handle");
+}
+
+namespace {
+struct SeenTableKeys {
+  std::vector<std::string> partitionKeys;
+  std::vector<std::string> sortingKeys;
+};
+
+SeenTableKeys& seenTableKeys() {
+  static SeenTableKeys seen;
+  return seen;
+}
+} // namespace
+
+// PARTITION BY and ORDER BY of a table argument must reach analyze().
+TEST_F(FunctionMetadataTest, tableFunctionPartitionAndOrderKeys) {
+  memory::MemoryManager::testingSetInstance(memory::MemoryManager::Options{});
+  auto pool = memory::MemoryManager::getInstance()->addLeafPool();
+
+  tvf::TableArgumentSpecList arguments;
+  arguments.push_back(
+      std::make_shared<tvf::TableArgumentSpecification>(
+          "INPUT",
+          /*rowSemantics=*/false,
+          /*pruneWhenEmpty=*/false,
+          /*passThroughColumns=*/false));
+  const std::string name = "presto.default.table_keys_probe";
+  tvf::registerTableFunction(
+      name,
+      arguments,
+      std::make_shared<tvf::GenericTableReturnTypeSpecification>(),
+      [](const std::unordered_map<std::string, std::shared_ptr<tvf::Argument>>&
+             args) {
+        auto table =
+            std::dynamic_pointer_cast<tvf::TableArgument>(args.at("INPUT"));
+        auto& seen = seenTableKeys();
+        seen.partitionKeys.clear();
+        seen.sortingKeys.clear();
+        for (const auto& key : table->partitionKeys()) {
+          seen.partitionKeys.push_back(key->name());
+        }
+        for (const auto& key : table->sortingKeys()) {
+          seen.sortingKeys.push_back(key->name());
+        }
+        auto analysis = std::make_unique<tvf::TableFunctionAnalysis>();
+        analysis->tableFunctionHandle_ =
+            std::make_shared<ScalarArgProbeHandle>();
+        return analysis;
+      });
+
+  auto makeTable = [&](std::vector<std::string> partitionBy,
+                       std::vector<std::string> orderBy) {
+    auto argument = std::make_shared<protocol::TableArgument>();
+    for (const auto& [fieldName, type] :
+         {std::pair<std::string, std::string>{"a", "bigint"},
+          {"B", "varchar"}}) {
+      protocol::Field field;
+      field.name = std::make_shared<std::string>(fieldName);
+      field.type = std::make_shared<std::string>(type);
+      argument->fields.push_back(field);
+    }
+    argument->partitionBy = std::move(partitionBy);
+    argument->orderBy = std::move(orderBy);
+    return argument;
+  };
+  auto analyze = [&](std::shared_ptr<protocol::TableArgument> argument) {
+    protocol::ConnectorTableMetadata metadata;
+    metadata.functionName = name;
+    metadata.arguments["INPUT"] = argument;
+    json metadataJson;
+    protocol::to_json(metadataJson, metadata);
+    getAnalyzedTableValueFunction(metadataJson.dump(), pool.get());
+  };
+
+  analyze(makeTable({"a"}, {"\"B\""}));
+  EXPECT_EQ(seenTableKeys().partitionKeys, std::vector<std::string>{"a"});
+  EXPECT_EQ(seenTableKeys().sortingKeys, std::vector<std::string>{"b"});
+
+  analyze(makeTable({}, {}));
+  EXPECT_TRUE(seenTableKeys().partitionKeys.empty());
+  EXPECT_TRUE(seenTableKeys().sortingKeys.empty());
+
+  VELOX_ASSERT_USER_THROW(
+      analyze(makeTable({"missing"}, {})),
+      "PARTITION BY column missing is not a column of the table argument");
 }
