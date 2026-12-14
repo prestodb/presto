@@ -260,14 +260,9 @@ public class PrestoServer
             injector.getInstance(FunctionAndTypeManager.class)
                     .getBuiltInPluginFunctionNamespaceManager().triggerConflictCheckWithBuiltInFunctions();
             if (nativeTableFunctionsEnabled) {
-                try {
-                    injector.getInstance(FunctionAndTypeManager.class).loadFunctionsFromTableFunctionRegistries();
-                }
-                catch (Exception e) {
-                    // Table functions are not needed to serve other queries, for example no worker may have registered yet,
-                    // or an older worker may not have the endpoint during a rolling upgrade. Keep the existing table functions.
-                    log.error(e, "Failed to load table functions from the native workers. Native table functions are unavailable.");
-                }
+                // Fetching the table functions waits for a native worker to register, so it must not block the start.
+                // The Java table functions stay in place until the native ones are loaded.
+                injector.getInstance(FunctionAndTypeManager.class).loadFunctionsFromTableFunctionRegistriesAsync();
             }
 
             startAssociatedProcesses(injector);

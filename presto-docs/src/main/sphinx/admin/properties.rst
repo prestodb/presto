@@ -153,7 +153,10 @@ session properties are included.
 
 When ``true`` on a coordinator of a native cluster, the table functions of the native workers
 replace the Java ``system`` table functions. This requires the ``native-tvf`` plugin
-and at least one native worker, because the functions are fetched from a worker at startup.
+and at least one native worker, because the functions are fetched from a worker.
+The fetch runs in the background after the coordinator starts, so the start does not wait for a worker.
+It retries once a minute, up to 10 attempts, until a worker has registered. Until the fetch succeeds,
+the Java table functions stay in use, and they are replaced when it does.
 If the fetch fails, the coordinator logs an error and keeps the Java table functions.
 The functions are read from the sidecar when there is one, and otherwise from the worker with the
 smallest node identifier.

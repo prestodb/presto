@@ -20,6 +20,7 @@
 #include "presto_cpp/main/types/PrestoToVeloxExpr.h"
 #include "presto_cpp/main/types/TypeParser.h"
 #include "presto_cpp/main/types/VeloxToPrestoExpr.h"
+#include "presto_cpp/presto_protocol/Base64Util.h"
 #include "presto_cpp/presto_protocol/core/presto_protocol_core.h"
 #include "velox/exec/Aggregate.h"
 #include "velox/exec/WindowFunction.h"
@@ -687,9 +688,25 @@ json getAnalyzedTableValueFunction(
         // Use the declared type: inferring it from the variant would lose the
         // logical type, for example DATE would become INTEGER. The argument is
         // a single constant value, so the vector has one row.
-        auto value = exprConverter.getConstantValue(type, serializable.block);
-        functionArg = std::make_shared<tvf::ScalarArgument>(
-            type, BaseVector::createConstant(type, value, 1, pool));
+        switch (type->kind()) {
+          case TypeKind::ARRAY:
+          case TypeKind::MAP:
+          case TypeKind::ROW: {
+            // A variant cannot hold these, so decode the block and wrap its
+            // single value, as the constant expression converter does.
+            auto valueVector =
+                protocol::readBlock(type, serializable.block.data, pool);
+            functionArg = std::make_shared<tvf::ScalarArgument>(
+                type, BaseVector::wrapInConstant(1, 0, valueVector));
+            break;
+          }
+          default: {
+            auto value =
+                exprConverter.getConstantValue(type, serializable.block);
+            functionArg = std::make_shared<tvf::ScalarArgument>(
+                type, BaseVector::createConstant(type, value, 1, pool));
+          }
+        }
       }
     } else if (
         auto tableArgument =

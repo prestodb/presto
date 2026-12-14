@@ -31,6 +31,7 @@
 #include "velox/functions/prestosql/aggregates/RegisterAggregateFunctions.h"
 #include "velox/functions/prestosql/registration/RegistrationFunctions.h"
 #include "velox/functions/prestosql/window/WindowFunctionsRegistration.h"
+#include "velox/serializers/PrestoSerializer.h"
 
 using namespace facebook::velox;
 using namespace facebook::presto;
@@ -670,4 +671,96 @@ TEST_F(FunctionMetadataTest, tableFunctionPartlyTypedDescriptor) {
   analyze({{"a", ""}, {"b", ""}});
   EXPECT_EQ(seenDescriptor().names.size(), 2);
   EXPECT_TRUE(seenDescriptor().types.empty());
+}
+
+// A scalar argument of ARRAY, MAP or ROW type must reach analyze() as a
+// single-row constant of that type. A variant cannot hold these values.
+TEST_F(FunctionMetadataTest, tableFunctionComplexScalarArguments) {
+  memory::MemoryManager::testingSetInstance(memory::MemoryManager::Options{});
+  auto pool = memory::MemoryManager::getInstance()->addLeafPool();
+
+  const auto arrayType = ARRAY(DOUBLE());
+  const auto mapType = MAP(VARCHAR(), BIGINT());
+  const auto rowType = ROW({"a", "b"}, {BIGINT(), VARCHAR()});
+
+  tvf::TableArgumentSpecList arguments;
+  arguments.push_back(
+      std::make_shared<tvf::ScalarArgumentSpecification>(
+          "EMBEDDING", arrayType, /*required=*/true));
+  arguments.push_back(
+      std::make_shared<tvf::ScalarArgumentSpecification>(
+          "M", mapType, /*required=*/true));
+  arguments.push_back(
+      std::make_shared<tvf::ScalarArgumentSpecification>(
+          "R", rowType, /*required=*/true));
+  const std::string name = "presto.default.complex_scalar_probe";
+  static std::unordered_map<std::string, VectorPtr> seen;
+  tvf::registerTableFunction(
+      name,
+      arguments,
+      std::make_shared<tvf::GenericTableReturnTypeSpecification>(),
+      [](const std::unordered_map<std::string, std::shared_ptr<tvf::Argument>>&
+             args) {
+        for (const auto& [argName, arg] : args) {
+          seen[argName] =
+              std::dynamic_pointer_cast<tvf::ScalarArgument>(arg)->value();
+        }
+        auto analysis = std::make_unique<tvf::TableFunctionAnalysis>();
+        analysis->tableFunctionHandle_ =
+            std::make_shared<ScalarArgProbeHandle>();
+        return analysis;
+      });
+
+  // The coordinator sends the single value as a serialized block. Serialize it
+  // directly, because the expression converter turns constant ROW values into
+  // ROW_CONSTRUCTOR calls instead of constants.
+  serializer::presto::PrestoVectorSerde serde;
+  auto makeScalar = [&](const TypePtr& type, const VectorPtr& vector) {
+    std::ostringstream output;
+    serde.serializeSingleColumn(vector, nullptr, pool.get(), &output);
+    const auto serialized = output.str();
+    auto argument = std::make_shared<protocol::ScalarArgument>();
+    argument->nullableValue.serializable.type =
+        expression::getTypeSignature(type);
+    argument->nullableValue.serializable.block.data =
+        encoding::Base64::encode(serialized.c_str(), serialized.size());
+    return argument;
+  };
+
+  auto embedding = BaseVector::createConstant(
+      arrayType,
+      variant::array({variant(0.5), variant(1.5), variant(2.5)}),
+      1,
+      pool.get());
+  auto map = BaseVector::createConstant(
+      mapType,
+      variant::map(
+          {{variant("x"), variant(int64_t{1})},
+           {variant("y"), variant(int64_t{2})}}),
+      1,
+      pool.get());
+  auto row = BaseVector::createConstant(
+      rowType,
+      variant::row({variant(int64_t{7}), variant("seven")}),
+      1,
+      pool.get());
+
+  protocol::ConnectorTableMetadata metadata;
+  metadata.functionName = name;
+  metadata.arguments["EMBEDDING"] = makeScalar(arrayType, embedding);
+  metadata.arguments["M"] = makeScalar(mapType, map);
+  metadata.arguments["R"] = makeScalar(rowType, row);
+  json metadataJson;
+  protocol::to_json(metadataJson, metadata);
+  getAnalyzedTableValueFunction(metadataJson.dump(), pool.get());
+
+  for (const auto& [argName, expected] :
+       std::vector<std::pair<std::string, VectorPtr>>{
+           {"EMBEDDING", embedding}, {"M", map}, {"R", row}}) {
+    const auto& actual = seen.at(argName);
+    ASSERT_EQ(actual->size(), 1) << argName;
+    ASSERT_TRUE(actual->type()->equivalent(*expected->type())) << argName;
+    EXPECT_FALSE(actual->isNullAt(0)) << argName;
+    EXPECT_EQ(actual->toString(0), expected->toString(0)) << argName;
+  }
 }

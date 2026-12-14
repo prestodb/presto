@@ -59,6 +59,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
 
 import static com.facebook.presto.SessionTestUtils.TEST_SESSION;
 import static com.facebook.presto.SystemSessionProperties.EXPERIMENTAL_FUNCTIONS_ENABLED;
@@ -89,6 +90,7 @@ import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.collect.Lists.transform;
 import static com.google.common.io.MoreFiles.deleteRecursively;
 import static com.google.common.io.RecursiveDeleteOption.ALLOW_INSECURE;
+import static com.google.common.util.concurrent.Uninterruptibles.awaitUninterruptibly;
 import static java.lang.String.format;
 import static java.util.Collections.nCopies;
 import static java.util.stream.Collectors.toList;
@@ -130,6 +132,88 @@ public class TestFunctionAndTypeManager
 
         assertNull(resolveSystemTableFunction(functionAndTypeManager, "test_function"));
         assertNotNull(resolveSystemTableFunction(functionAndTypeManager, "test_function2"));
+    }
+
+    @Test(timeOut = 30_000)
+    public void testAsyncLoadDoesNotBlockAndReplacesSystemTableFunctions()
+            throws Exception
+    {
+        FunctionAndTypeManager functionAndTypeManager = createTestFunctionAndTypeManager();
+        functionAndTypeManager.getTableFunctionRegistry().addTableFunctions(new ConnectorId("system"), ImmutableList.of(new TestConnectorTableFunction()));
+        // The provider waits, like a provider that waits for the first worker to register.
+        CountDownLatch workerRegistered = new CountDownLatch(1);
+        loadTvfProvider(functionAndTypeManager, () -> {
+            awaitUninterruptibly(workerRegistered);
+            return ImmutableList.of(new TestConnectorTableFunction2());
+        });
+
+        functionAndTypeManager.loadFunctionsFromTableFunctionRegistriesAsync();
+
+        // Returned while the provider still waits, and the existing table functions are in use.
+        assertNotNull(resolveSystemTableFunction(functionAndTypeManager, "test_function"));
+        assertNull(resolveSystemTableFunction(functionAndTypeManager, "test_function2"));
+
+        workerRegistered.countDown();
+        while (resolveSystemTableFunction(functionAndTypeManager, "test_function2") == null) {
+            Thread.sleep(10);
+        }
+        assertNull(resolveSystemTableFunction(functionAndTypeManager, "test_function"));
+    }
+
+    @Test(timeOut = 30_000)
+    public void testAsyncLoadFailureKeepsExistingTableFunctions()
+            throws Exception
+    {
+        FunctionAndTypeManager functionAndTypeManager = createTestFunctionAndTypeManager();
+        functionAndTypeManager.getTableFunctionRegistry().addTableFunctions(new ConnectorId("system"), ImmutableList.of(new TestConnectorTableFunction()));
+        CountDownLatch failed = new CountDownLatch(1);
+        loadTvfProvider(functionAndTypeManager, () -> {
+            failed.countDown();
+            throw new IllegalStateException("no worker");
+        });
+
+        functionAndTypeManager.loadFunctionsFromTableFunctionRegistriesAsync();
+
+        failed.await();
+        assertNotNull(resolveSystemTableFunction(functionAndTypeManager, "test_function"));
+    }
+
+    @Test(timeOut = 30_000)
+    public void testShutdownInterruptsAsyncLoad()
+            throws Exception
+    {
+        FunctionAndTypeManager functionAndTypeManager = createTestFunctionAndTypeManager();
+        CountDownLatch loading = new CountDownLatch(1);
+        CountDownLatch interrupted = new CountDownLatch(1);
+        loadTvfProvider(functionAndTypeManager, () -> {
+            loading.countDown();
+            try {
+                new CountDownLatch(1).await();
+            }
+            catch (InterruptedException e) {
+                interrupted.countDown();
+                throw new IllegalStateException(e);
+            }
+            return ImmutableList.of();
+        });
+
+        functionAndTypeManager.loadFunctionsFromTableFunctionRegistriesAsync();
+        loading.await();
+        functionAndTypeManager.shutdownTVFProviders();
+
+        interrupted.await();
+    }
+
+    @Test
+    public void testAsyncLoadStartsOnce()
+    {
+        FunctionAndTypeManager functionAndTypeManager = createTestFunctionAndTypeManager();
+        loadTvfProvider(functionAndTypeManager, () -> ImmutableList.of());
+        functionAndTypeManager.loadFunctionsFromTableFunctionRegistriesAsync();
+
+        assertThatThrownBy(functionAndTypeManager::loadFunctionsFromTableFunctionRegistriesAsync)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Table functions are already being loaded");
     }
 
     @Test

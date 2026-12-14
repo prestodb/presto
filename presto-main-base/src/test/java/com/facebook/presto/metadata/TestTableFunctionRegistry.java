@@ -52,6 +52,21 @@ public class TestTableFunctionRegistry
     private static final String TEST_FUNCTION_2 = "test_function2";
 
     @Test
+    public void testReplaceTableFunctions()
+    {
+        TableFunctionRegistry testFunctionRegistry = new TableFunctionRegistry();
+        ConnectorId id = new ConnectorId(CATALOG);
+
+        // Replacing works for a catalog without functions, and for one that has them.
+        testFunctionRegistry.replaceTableFunctions(id, ImmutableList.of(new TestConnectorTableFunction()));
+        assertNotNull(testFunctionRegistry.resolve(SESSION, QualifiedName.of(TEST_FUNCTION)));
+
+        testFunctionRegistry.replaceTableFunctions(id, ImmutableList.of(new TestConnectorTableFunction2()));
+        assertNull(testFunctionRegistry.resolve(SESSION, QualifiedName.of(TEST_FUNCTION)));
+        assertNotNull(testFunctionRegistry.resolve(SESSION, QualifiedName.of(TEST_FUNCTION_2)));
+    }
+
+    @Test
     public void testTableFunctionRegistry()
     {
         TableFunctionRegistry testFunctionRegistry = new TableFunctionRegistry();

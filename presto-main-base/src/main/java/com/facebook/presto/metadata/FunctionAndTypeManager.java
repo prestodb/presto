@@ -88,6 +88,7 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.util.concurrent.UncheckedExecutionException;
 import com.google.errorprone.annotations.ThreadSafe;
+import com.google.errorprone.annotations.concurrent.GuardedBy;
 import jakarta.annotation.Nullable;
 import jakarta.annotation.PreDestroy;
 import jakarta.inject.Inject;
@@ -193,6 +194,8 @@ public class FunctionAndTypeManager
 
     private final Map<String, TVFProviderFactory> tvfProviderFactories = new ConcurrentHashMap<>();
     private final Map<ConnectorId, TVFProvider> tvfProviders = new ConcurrentHashMap<>();
+    @GuardedBy("this")
+    private Thread tvfRegistryLoader;
 
     public FunctionAndTypeManager(
             TransactionManager transactionManager,
@@ -512,6 +515,12 @@ public class FunctionAndTypeManager
     @PreDestroy
     public void shutdownTVFProviders()
     {
+        synchronized (this) {
+            if (tvfRegistryLoader != null) {
+                // Stops a load that still waits for a worker.
+                tvfRegistryLoader.interrupt();
+            }
+        }
         for (TVFProvider tvfProvider : tvfProviders.values()) {
             if (tvfProvider instanceof AutoCloseable) {
                 try {
@@ -651,10 +660,35 @@ public class FunctionAndTypeManager
             // In terms of the NativeTVFProvider, you want it to act similarly to the system connector table functions, hence we replace the Java loaded system connector table functions.
             // This is only enforced when TVF plugin is loaded and only in native clusters.
             if (connectorId.getCatalogName().equals("system")) {
-                tableFunctionRegistry.removeTableFunctions(connectorId);
+                // Replaced in one step, so that queries running meanwhile still resolve the system table functions.
+                tableFunctionRegistry.replaceTableFunctions(connectorId, functions);
             }
-            tableFunctionRegistry.addTableFunctions(connectorId, functions);
+            else {
+                tableFunctionRegistry.addTableFunctions(connectorId, functions);
+            }
         }
+    }
+
+    /**
+     * Runs {@link #loadFunctionsFromTableFunctionRegistries()} on a background thread and returns at once.
+     * The load can wait a long time for the first worker to register, which must not delay the server start.
+     * Until it completes, the table functions that were registered before stay in use. A failure is logged,
+     * and the existing table functions are kept.
+     */
+    public synchronized void loadFunctionsFromTableFunctionRegistriesAsync()
+    {
+        checkState(tvfRegistryLoader == null, "Table functions are already being loaded");
+        tvfRegistryLoader = new Thread(() -> {
+            try {
+                loadFunctionsFromTableFunctionRegistries();
+                log.info("Loaded table functions from the TVF providers");
+            }
+            catch (Exception e) {
+                log.error(e, "Failed to load table functions from the TVF providers. The existing table functions are kept.");
+            }
+        }, "tvf-registry-loader");
+        tvfRegistryLoader.setDaemon(true);
+        tvfRegistryLoader.start();
     }
 
     /**

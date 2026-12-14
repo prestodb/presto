@@ -58,8 +58,24 @@ public class TableFunctionRegistry
         requireNonNull(functions, "functions is null");
         checkState(!tableFunctions.containsKey(catalogName), "Table functions already registered for catalog: " + catalogName);
 
-        functions.stream()
-                .forEach(TableFunctionRegistry::validateTableFunction);
+        tableFunctions.putIfAbsent(catalogName, buildTableFunctions(catalogName, functions));
+    }
+
+    /**
+     * Registers the functions for the catalog, replacing any registered before, in one step. Queries that
+     * resolve a function while this runs see either all the old functions or all the new ones.
+     */
+    public void replaceTableFunctions(ConnectorId catalogName, Collection<ConnectorTableFunction> functions)
+    {
+        requireNonNull(catalogName, "catalogName is null");
+        requireNonNull(functions, "functions is null");
+
+        tableFunctions.put(catalogName, buildTableFunctions(catalogName, functions));
+    }
+
+    private static Map<SchemaFunctionName, TableFunctionMetadata> buildTableFunctions(ConnectorId catalogName, Collection<ConnectorTableFunction> functions)
+    {
+        functions.forEach(TableFunctionRegistry::validateTableFunction);
 
         ImmutableMap.Builder<SchemaFunctionName, TableFunctionMetadata> builder = ImmutableMap.builder();
         for (ConnectorTableFunction function : functions) {
@@ -69,7 +85,7 @@ public class TableFunctionRegistry
                             function.getName().toLowerCase(ENGLISH)),
                     new TableFunctionMetadata(catalogName, function));
         }
-        tableFunctions.putIfAbsent(catalogName, builder.buildOrThrow());
+        return builder.buildOrThrow();
     }
 
     public void removeTableFunctions(ConnectorId catalogName)
