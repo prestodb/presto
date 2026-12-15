@@ -190,9 +190,27 @@ proxygen::RequestHandler* EndPoint::checkAndApply(
   return nullptr;
 }
 
+bool DispatchingRequestHandlerFactory::isAuthenticated(
+    const proxygen::HTTPMessage& message) const {
+  try {
+    return internalRequestAuthenticator_(message);
+  } catch (const std::exception& e) {
+    LOG_EVERY_N(WARNING, 1'000)
+        << "Rejecting a request because authenticating it failed: " << e.what();
+  } catch (...) {
+    LOG_EVERY_N(WARNING, 1'000)
+        << "Rejecting a request because authenticating it failed";
+  }
+  return false;
+}
+
 proxygen::RequestHandler* DispatchingRequestHandlerFactory::onRequest(
     proxygen::RequestHandler*,
     proxygen::HTTPMessage* message) noexcept {
+  if (internalRequestAuthenticator_ && !isAuthenticated(*message)) {
+    return new ErrorRequestHandler(http::kHttpUnauthorized, "Unauthorized");
+  }
+
   auto it = endpoints_.find(message->getMethod().value());
   if (it == endpoints_.end()) {
     return new ErrorRequestHandler(
@@ -261,6 +279,12 @@ HttpServer::endpoints() const {
     }
   }
   return copy;
+}
+
+void HttpServer::setInternalRequestAuthenticator(
+    InternalRequestAuthenticator authenticator) {
+  VELOX_CHECK_NOT_NULL(handlerFactory_, "The server has already started");
+  handlerFactory_->setInternalRequestAuthenticator(std::move(authenticator));
 }
 
 void HttpServer::start(

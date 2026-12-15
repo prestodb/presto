@@ -23,6 +23,7 @@
 #include <folly/Conv.h>
 
 #include <velox/common/base/Exceptions.h>
+#include "presto_cpp/main/common/Configs.h"
 #include "presto_cpp/main/common/Utils.h"
 #include "velox/core/PlanNode.h"
 #include "velox/core/QueryConfig.h"
@@ -81,6 +82,18 @@ SessionProperties::SessionProperties() {
       false,
       kCudfExchangeEnabledConfig,
       "false");
+
+  addSessionProperty(
+      kTaskNoProgressTimeoutMs,
+      "Presto-on-Spark only. Maximum time without task progress in milliseconds. "
+      "Zero disables the timeout. Defaults to the worker's "
+      "driver.cancel-tasks-with-stuck-operators-threshold-ms config.",
+      BIGINT(),
+      false,
+      kTaskNoProgressTimeoutMs,
+      std::to_string(
+          SystemConfig::instance()
+              ->driverCancelTasksWithStuckOperatorsThresholdMs()));
 
   addSessionProperty(
       kExprEvalSimplified,

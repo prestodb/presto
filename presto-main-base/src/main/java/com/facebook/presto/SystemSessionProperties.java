@@ -175,6 +175,7 @@ public final class SystemSessionProperties
     public static final String ITERATIVE_OPTIMIZER = "iterative_optimizer_enabled";
     public static final String ITERATIVE_OPTIMIZER_TIMEOUT = "iterative_optimizer_timeout";
     public static final String QUERY_ANALYZER_TIMEOUT = "query_analyzer_timeout";
+    public static final String REPORT_INTERRUPTED_PLANNING_AS_TIMEOUT = "report_interrupted_planning_as_timeout";
     public static final String RUNTIME_OPTIMIZER_ENABLED = "runtime_optimizer_enabled";
     public static final String EXCHANGE_COMPRESSION_CODEC = "exchange_compression_codec";
     public static final String EXCHANGE_CHECKSUM = "exchange_checksum";
@@ -371,6 +372,7 @@ public final class SystemSessionProperties
     public static final String USE_BROADCAST_WHEN_BUILDSIZE_SMALL_PROBESIDE_UNKNOWN = "use_broadcast_when_buildsize_small_probeside_unknown";
     public static final String ADD_PARTIAL_NODE_FOR_ROW_NUMBER_WITH_LIMIT = "add_partial_node_for_row_number_with_limit";
     public static final String REWRITE_CASE_TO_MAP_ENABLED = "rewrite_case_to_map_enabled";
+    public static final String REWRITE_CASE_TO_MAP_INPUT_FILTER = "rewrite_case_to_map_input_filter";
     public static final String FIELD_NAMES_IN_JSON_CAST_ENABLED = "field_names_in_json_cast_enabled";
     public static final String LEGACY_JSON_CAST = "legacy_json_cast";
     public static final String CANONICALIZED_JSON_EXTRACT = "canonicalized_json_extract";
@@ -963,6 +965,16 @@ public final class SystemSessionProperties
                         false,
                         value -> Duration.valueOf((String) value),
                         Duration::toString),
+                new PropertyMetadata<>(
+                        REPORT_INTERRUPTED_PLANNING_AS_TIMEOUT,
+                        "Report an analysis or planning failure caused by the query analyzer timeout's interrupt as a planning timeout. " +
+                                "Takes effect only when planner.report-interrupted-planning-as-timeout is enabled",
+                        BOOLEAN,
+                        Boolean.class,
+                        featuresConfig.isReportInterruptedPlanningAsTimeout(),
+                        false,
+                        value -> (Boolean) value && featuresConfig.isReportInterruptedPlanningAsTimeout(),
+                        value -> value),
                 booleanProperty(
                         RUNTIME_OPTIMIZER_ENABLED,
                         "Experimental: enable runtime optimizer",
@@ -2252,6 +2264,11 @@ public final class SystemSessionProperties
                         TRUE,
                         false),
                 booleanProperty(
+                        REWRITE_CASE_TO_MAP_INPUT_FILTER,
+                        "In a filter, replace a comparison of a CASE that is rewritten to a map lookup with constants by an IN filter on the CASE input",
+                        featuresConfig.isRewriteCaseToMapInputFilterEnabled(),
+                        false),
+                booleanProperty(
                         PULL_EXPRESSION_FROM_LAMBDA_ENABLED,
                         "Rewrite case with constant WHEN/THEN/ELSE clauses to use map literals",
                         featuresConfig.isPullUpExpressionFromLambdaEnabled(),
@@ -3013,6 +3030,11 @@ public final class SystemSessionProperties
     public static Duration getQueryAnalyzerTimeout(Session session)
     {
         return session.getSystemProperty(QUERY_ANALYZER_TIMEOUT, Duration.class);
+    }
+
+    public static boolean isReportInterruptedPlanningAsTimeout(Session session)
+    {
+        return session.getSystemProperty(REPORT_INTERRUPTED_PLANNING_AS_TIMEOUT, Boolean.class);
     }
 
     public static CompressionCodec getExchangeCompressionCodec(Session session)
@@ -4070,6 +4092,11 @@ public final class SystemSessionProperties
     public static boolean isRewriteConstantArrayContainsToInExpressionEnabled(Session session)
     {
         return session.getSystemProperty(REWRITE_CONSTANT_ARRAY_CONTAINS_TO_IN_EXPRESSION, Boolean.class);
+    }
+
+    public static boolean isRewriteCaseToMapInputFilterEnabled(Session session)
+    {
+        return session.getSystemProperty(REWRITE_CASE_TO_MAP_INPUT_FILTER, Boolean.class);
     }
 
     public static boolean shouldInferInequalityPredicates(Session session)

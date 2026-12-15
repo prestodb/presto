@@ -35,6 +35,7 @@
 #include "presto_cpp/main/common/Configs.h"
 #include "presto_cpp/main/common/LegacyHiveConfigKeys.h"
 #include "presto_cpp/main/properties/session/SessionProperties.h"
+#include "velox/common/base/Exceptions.h"
 #include "velox/common/compression/Compression.h"
 #include "velox/core/QueryConfig.h"
 #include "velox/functions/prestosql/PrestoQueryConfig.h"
@@ -80,6 +81,14 @@ void updateFromSessionConfigs(
   std::optional<std::string> traceFragmentId;
   std::optional<std::string> traceShardId;
   for (const auto& it : systemProperties) {
+    if (it.first == SessionProperties::kTaskNoProgressTimeoutMs) {
+      const auto timeoutMs = folly::tryTo<int64_t>(it.second);
+      VELOX_USER_CHECK(
+          timeoutMs.hasValue() && timeoutMs.value() >= 0,
+          "Session property must be a non-negative integer: {}={}",
+          it.first,
+          it.second);
+    }
     if (it.first == "rpc_streaming_mode") {
       queryConfigs[it.first] = it.second;
     } else if (it.first == SessionProperties::kQueryTraceFragmentId) {

@@ -430,6 +430,13 @@ public class TestRpcFunctionOptimizer
             cases.add(new Object[] {RPCNode.StreamingMode.BATCH, "batch_deferred", projected, rawSchemaOptions, 10});
             cases.add(new Object[] {RPCNode.StreamingMode.BATCH_DEFERRED, "batch", projected, rawSchemaOptions, 10});
         }
+        String leadingZeroOptions = ",\"max_tokens\":0100,\"dispatch_batch_size\":0002";
+        for (boolean projected : new boolean[] {false, true}) {
+            cases.add(new Object[] {RPCNode.StreamingMode.BATCH, "batch_deferred", projected, leadingZeroOptions, 2});
+            cases.add(new Object[] {RPCNode.StreamingMode.BATCH_DEFERRED, "batch", projected, leadingZeroOptions, 2});
+            cases.add(new Object[] {RPCNode.StreamingMode.PER_ROW, "batch", projected, leadingZeroOptions, 2});
+            cases.add(new Object[] {RPCNode.StreamingMode.BATCH, "per_row", projected, leadingZeroOptions, 2});
+        }
         return cases.toArray(new Object[0][]);
     }
 
@@ -2155,6 +2162,7 @@ public class TestRpcFunctionOptimizer
             try {
                 JsonNode json = JsonMapper.builder()
                         .enable(JsonReadFeature.ALLOW_UNESCAPED_CONTROL_CHARS)
+                        .enable(JsonReadFeature.ALLOW_LEADING_ZEROS_FOR_NUMBERS)
                         .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
                         .build()
                         .readTree(((Slice) options.getValue()).toStringUtf8());

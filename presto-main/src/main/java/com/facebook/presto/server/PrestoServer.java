@@ -176,6 +176,7 @@ public class PrestoServer
                 new ClusterTtlProviderManagerModule());
 
         modules.addAll(getAdditionalModules());
+        modules.add(new AsyncPageTransportModule());
 
         Bootstrap app = new Bootstrap(modules.build());
 

@@ -14,13 +14,13 @@ cmake_minimum_required(VERSION 3.24)
 # Use rapids-cmake to configure CUDA architectures
 set(_cuda_lang "")
 if(PRESTO_ENABLE_CUDF)
-  # Declare rapids-cmake exactly as Velox's cudf.cmake does, including the
-  # checksum and the VELOX_rapids_cmake_URL/VELOX_rapids_cmake_SHA256 environment
-  # overrides. FetchContent keeps the first declaration of a name, so this one is
-  # the one cuDF ends up using.
+  # Declare rapids-cmake exactly as Velox's rapids-cmake-source.cmake does,
+  # including the checksum and the VELOX_rapids_cmake_URL/VELOX_rapids_cmake_SHA256
+  # environment overrides. FetchContent keeps the first declaration of a name,
+  # so this one is the one cuDF ends up using.
   file(
     READ
-    "${CMAKE_SOURCE_DIR}/velox/CMake/resolve_dependency_modules/cudf.cmake"
+    "${CMAKE_SOURCE_DIR}/velox/CMake/resolve_dependency_modules/rapids-cmake-source.cmake"
     _dep_cmake_content
   )
   string(REGEX MATCH "VELOX_rapids_cmake_COMMIT ([0-9a-fA-F]+)" _match "${_dep_cmake_content}")
@@ -35,7 +35,7 @@ if(PRESTO_ENABLE_CUDF)
   if(NOT VELOX_rapids_cmake_COMMIT OR NOT VELOX_rapids_cmake_BUILD_SHA256_CHECKSUM)
     message(
       FATAL_ERROR
-      "Could not read the rapids-cmake commit and checksum from Velox's cudf.cmake"
+      "Could not read the rapids-cmake commit and checksum from Velox's rapids-cmake-source.cmake"
     )
   endif()
   set(

@@ -422,6 +422,18 @@ UCX requires workers built with UCX exchange support and configured with ``cudf.
 and ``cudf.exchange=true``. All workers must have the same UCX exchange capabilities.
 Coordinator-facing exchanges continue to use HTTP.
 
+``native_task_no_progress_timeout_ms``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``bigint``
+* **Default value:** the worker's
+  :ref:`presto_cpp/properties:\`\`driver.cancel-tasks-with-stuck-operators-threshold-ms\`\``
+  value, ``2400000`` (40 minutes) unless configured
+
+Presto-on-Spark only. Maximum time, in milliseconds, that a native task can run without making
+progress before it is cancelled. Set this property to ``0`` to disable the timeout for the query.
+Negative values are rejected.
+
 ``native_max_output_buffer_size``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

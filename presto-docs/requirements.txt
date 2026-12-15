@@ -1,2 +1,2 @@
-sphinx==8.2.1
-sphinx-immaterial==0.13.0
+sphinx==9.2.0
+sphinx-immaterial==0.13.12

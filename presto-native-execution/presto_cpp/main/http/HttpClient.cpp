@@ -16,6 +16,8 @@
 #include <jwt-cpp/jwt.h> // @manual
 #include <jwt-cpp/traits/nlohmann-json/traits.h> //@manual
 #endif // PRESTO_ENABLE_JWT
+#include <folly/ExceptionWrapper.h>
+#include <folly/Synchronized.h>
 #include <folly/io/async/EventBaseManager.h>
 #include <folly/stop_watch.h>
 #include <folly/synchronization/Latch.h>
@@ -602,6 +604,39 @@ folly::SemiFuture<std::unique_ptr<HttpResponse>> HttpClient::sendRequest(
   }
 
   return future;
+}
+
+namespace {
+folly::Synchronized<InternalRequestSigner>& internalRequestSigner() {
+  static folly::Synchronized<InternalRequestSigner> signer;
+  return signer;
+}
+} // namespace
+
+void setInternalRequestSigner(InternalRequestSigner signer) {
+  *internalRequestSigner().wlock() = std::move(signer);
+}
+
+void signInternalRequest(proxygen::HTTPMessage& request) {
+  internalRequestSigner().withRLock([&](const auto& signer) {
+    if (signer) {
+      signer(request);
+    }
+  });
+}
+
+folly::SemiFuture<std::unique_ptr<HttpResponse>> RequestBuilder::send(
+    HttpClient* client,
+    const std::string& body,
+    int64_t delayMs) {
+  addJwtIfConfigured();
+  if (auto error =
+          folly::try_and_catch([&] { signInternalRequest(headers_); })) {
+    return folly::makeSemiFuture<std::unique_ptr<HttpResponse>>(
+        std::move(error));
+  }
+  header(proxygen::HTTP_HEADER_CONTENT_LENGTH, std::to_string(body.size()));
+  return client->sendRequest(headers_, body, delayMs);
 }
 
 void RequestBuilder::addJwtIfConfigured() {

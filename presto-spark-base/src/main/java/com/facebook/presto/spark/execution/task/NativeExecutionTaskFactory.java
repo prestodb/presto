@@ -39,6 +39,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ScheduledExecutorService;
 
+import static com.facebook.presto.spark.PrestoSparkSessionProperties.getNativeExecutionTaskInfoUpdateInterval;
 import static java.util.Objects.requireNonNull;
 
 public class NativeExecutionTaskFactory
@@ -114,7 +115,7 @@ public class NativeExecutionTaskFactory
                 shuffleWriteInfo,
                 isFixedBroadcastDistribution ? broadcastBasePath : Optional.empty(),
                 scheduledExecutorService,
-                taskManagerConfig);
+                getNativeExecutionTaskInfoUpdateInterval(session));
     }
 
     public TempStorageHandle deserializeNativeTempStorageHandle(byte[] serializedNativeTempStorageHandle)

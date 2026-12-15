@@ -12,6 +12,7 @@
  * limitations under the License.
  */
 #include "presto_cpp/main/PeriodicServiceInventoryManager.h"
+#include <folly/ExceptionWrapper.h>
 #include <folly/futures/Retrying.h>
 #include <velox/common/memory/Memory.h>
 #include "presto_cpp/main/common/Configs.h"
@@ -111,6 +112,13 @@ void PeriodicServiceInventoryManager::sendRequest() {
   }
 
   auto [request, body] = httpRequest();
+  if (auto error =
+          folly::try_and_catch([&] { http::signInternalRequest(request); })) {
+    ++failedAttempts_;
+    LOG(WARNING) << id_ << " failed: cannot sign the request: " << error.what();
+    scheduleNext();
+    return;
+  }
 
   client_->sendRequest(request, body)
       .via(eventBaseThread_.getEventBase())

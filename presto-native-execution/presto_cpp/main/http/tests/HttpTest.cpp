@@ -11,6 +11,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include <folly/ScopeGuard.h>
 #include "presto_cpp/main/http/tests/HttpTestBase.h"
 
 using namespace facebook::presto;
@@ -77,6 +78,74 @@ class HttpTestSuite : public ::testing::TestWithParam<bool> {
  private:
   std::shared_ptr<folly::IOThreadPoolExecutor> httpIOExecutor_;
 };
+
+// A request reaches its endpoint only if the internal request authenticator
+// accepts it, here because the sender's internal request signer added a token.
+TEST_P(HttpTestSuite, authenticatesInternalRequests) {
+  auto memoryPool = memory::MemoryManager::getInstance()->addLeafPool(
+      "authenticatesInternalRequests");
+  const bool useHttps = GetParam();
+  auto server = getServer(useHttps);
+  int calls{0};
+  server->registerGet(
+      "/ping",
+      [&](proxygen::HTTPMessage* /*message*/,
+          const std::vector<std::string>& /*args*/) {
+        ++calls;
+        return new http::CallbackRequestHandler(ping);
+      });
+  server->setInternalRequestAuthenticator(
+      [](const proxygen::HTTPMessage& message) {
+        const auto& token =
+            message.getHeaders().getSingleOrEmpty("X-Test-Token");
+        VELOX_CHECK_NE(token, "unreadable");
+        return token == "valid";
+      });
+  HttpServerWrapper wrapper(std::move(server));
+  const auto serverAddress = wrapper.start().get();
+  HttpClientFactory clientFactory;
+  auto client = clientFactory.newClient(
+      serverAddress,
+      std::chrono::milliseconds(1'000),
+      std::chrono::milliseconds(0),
+      useHttps,
+      memoryPool);
+  const auto statusCode = [&](const std::string& token) {
+    http::RequestBuilder request;
+    request.method(proxygen::HTTPMethod::GET).url("/ping");
+    if (!token.empty()) {
+      request.header("X-Test-Token", token);
+    }
+    return request.send(client.get()).get()->headers()->getStatusCode();
+  };
+
+  EXPECT_EQ(statusCode(""), http::kHttpUnauthorized);
+  EXPECT_EQ(statusCode("invalid"), http::kHttpUnauthorized);
+  // An authenticator that throws rejects the request.
+  EXPECT_EQ(statusCode("unreadable"), http::kHttpUnauthorized);
+  EXPECT_EQ(calls, 0);
+
+  SCOPE_EXIT {
+    http::setInternalRequestSigner(nullptr);
+  };
+  http::setInternalRequestSigner([](proxygen::HTTPMessage& request) {
+    request.getHeaders().set("X-Test-Token", "valid");
+  });
+  EXPECT_EQ(statusCode(""), http::kHttpOk);
+  EXPECT_EQ(calls, 1);
+
+  // A signer that throws fails the request instead of throwing from send().
+  http::setInternalRequestSigner(
+      [](proxygen::HTTPMessage& /*request*/) { VELOX_FAIL("No token"); });
+  auto response = http::RequestBuilder()
+                      .method(proxygen::HTTPMethod::GET)
+                      .url("/ping")
+                      .send(client.get());
+  VELOX_ASSERT_THROW(std::move(response).get(), "No token");
+  EXPECT_EQ(calls, 1);
+
+  wrapper.stop();
+}
 
 TEST_P(HttpTestSuite, basic) {
   auto memoryPool = memory::MemoryManager::getInstance()->addLeafPool("basic");

@@ -486,6 +486,21 @@ Enables optimization for aggregations on dictionaries.
 
 The corresponding configuration property is :ref:`admin/properties:\`\`optimizer.dictionary-aggregation\`\``.
 
+``rewrite_case_to_map_input_filter``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``boolean``
+* **Default value:** ``true``
+
+When a filter compares a ``CASE`` expression on a single column with constants, for example
+``CASE WHEN x IN (1, 2) THEN 'a' WHEN x = 3 THEN 'b' ELSE 'c' END IN ('b')``, replace the
+comparison with ``x IN (<the WHEN values that produce a matching result>)``, here ``x IN (3)``.
+Otherwise the ``CASE`` is rewritten to a map lookup that hides the column from predicate pushdown;
+the ``IN`` can be pushed into the table scan, for example to skip partitions, files, or row groups.
+Not applied when the ``ELSE`` value is one of the constants compared against.
+
+The corresponding configuration property is :ref:`admin/properties:\`\`optimizer.rewrite-case-to-map-input-filter\`\``.
+
 ``optimize_cascading_filters_and_projections``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -1202,6 +1217,18 @@ Queries with higher priority are scheduled first than the ones with lower priori
 Use to configure how long a query can be queued before it is terminated.
 
 The corresponding configuration property is :ref:`admin/properties:\`\`query.max-queued-time\`\``.
+
+``report_interrupted_planning_as_timeout``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``boolean``
+* **Default value:** ``false``
+
+Report a failure caused by the ``query_analyzer_timeout`` interrupt as ``QUERY_PLANNING_TIMEOUT``.
+Setting it to ``false`` turns this off for the query. Setting it to ``true`` has no effect unless
+the configuration property is enabled.
+
+The corresponding configuration property is :ref:`admin/properties:\`\`planner.report-interrupted-planning-as-timeout\`\``.
 
 View and Materialized View Properties
 --------------------------------------

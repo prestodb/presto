@@ -3003,8 +3003,9 @@ core::PlanFragment VeloxQueryPlanConverterBase::toVeloxQueryPlan(
         planFragment.planNode = core::PartitionedOutputNode::single(
             partitionedOutputNodeId,
             outputType,
-            toVeloxSerdeKind(partitioningScheme.encoding),
-            outputTransportKind,
+            core::ShuffleOptions{
+                .transportKind = outputTransportKind,
+                .serdeKind = toVeloxSerdeKind(partitioningScheme.encoding)},
             sourceNode);
         return planFragment;
       case protocol::SystemPartitioning::FIXED: {
@@ -3018,8 +3019,10 @@ core::PlanFragment VeloxQueryPlanConverterBase::toVeloxQueryPlan(
               planFragment.planNode = core::PartitionedOutputNode::single(
                   partitionedOutputNodeId,
                   outputType,
-                  toVeloxSerdeKind(partitioningScheme.encoding),
-                  outputTransportKind,
+                  core::ShuffleOptions{
+                      .transportKind = outputTransportKind,
+                      .serdeKind =
+                          toVeloxSerdeKind(partitioningScheme.encoding)},
                   sourceNode);
               return planFragment;
             }
@@ -3032,8 +3035,10 @@ core::PlanFragment VeloxQueryPlanConverterBase::toVeloxQueryPlan(
                     partitioningScheme.replicateNullsAndAny,
                     std::make_shared<RoundRobinPartitionFunctionSpec>(),
                     outputType,
-                    toVeloxSerdeKind(partitioningScheme.encoding),
-                    outputTransportKind,
+                    core::ShuffleOptions{
+                        .transportKind = outputTransportKind,
+                        .serdeKind =
+                            toVeloxSerdeKind(partitioningScheme.encoding)},
                     sourceNode);
             return planFragment;
           }
@@ -3046,8 +3051,10 @@ core::PlanFragment VeloxQueryPlanConverterBase::toVeloxQueryPlan(
               planFragment.planNode = core::PartitionedOutputNode::single(
                   partitionedOutputNodeId,
                   outputType,
-                  toVeloxSerdeKind(partitioningScheme.encoding),
-                  outputTransportKind,
+                  core::ShuffleOptions{
+                      .transportKind = outputTransportKind,
+                      .serdeKind =
+                          toVeloxSerdeKind(partitioningScheme.encoding)},
                   sourceNode);
               return planFragment;
             }
@@ -3061,8 +3068,10 @@ core::PlanFragment VeloxQueryPlanConverterBase::toVeloxQueryPlan(
                     std::make_shared<HashPartitionFunctionSpec>(
                         inputType, keyChannels, constValues),
                     outputType,
-                    toVeloxSerdeKind(partitioningScheme.encoding),
-                    outputTransportKind,
+                    core::ShuffleOptions{
+                        .transportKind = outputTransportKind,
+                        .serdeKind =
+                            toVeloxSerdeKind(partitioningScheme.encoding)},
                     sourceNode);
             return planFragment;
           }
@@ -3071,8 +3080,9 @@ core::PlanFragment VeloxQueryPlanConverterBase::toVeloxQueryPlan(
                 partitionedOutputNodeId,
                 1,
                 outputType,
-                toVeloxSerdeKind(partitioningScheme.encoding),
-                outputTransportKind,
+                core::ShuffleOptions{
+                    .transportKind = outputTransportKind,
+                    .serdeKind = toVeloxSerdeKind(partitioningScheme.encoding)},
                 sourceNode);
             return planFragment;
           }
@@ -3091,8 +3101,9 @@ core::PlanFragment VeloxQueryPlanConverterBase::toVeloxQueryPlan(
         planFragment.planNode = core::PartitionedOutputNode::arbitrary(
             partitionedOutputNodeId,
             std::move(outputType),
-            toVeloxSerdeKind(partitioningScheme.encoding),
-            outputTransportKind,
+            core::ShuffleOptions{
+                .transportKind = outputTransportKind,
+                .serdeKind = toVeloxSerdeKind(partitioningScheme.encoding)},
             std::move(sourceNode));
         return planFragment;
       }
@@ -3111,8 +3122,9 @@ core::PlanFragment VeloxQueryPlanConverterBase::toVeloxQueryPlan(
     planFragment.planNode = core::PartitionedOutputNode::single(
         partitionedOutputNodeId,
         outputType,
-        toVeloxSerdeKind(partitioningScheme.encoding),
-        outputTransportKind,
+        core::ShuffleOptions{
+            .transportKind = outputTransportKind,
+            .serdeKind = toVeloxSerdeKind(partitioningScheme.encoding)},
         sourceNode);
     return planFragment;
   }
@@ -3128,8 +3140,9 @@ core::PlanFragment VeloxQueryPlanConverterBase::toVeloxQueryPlan(
       partitioningScheme.replicateNullsAndAny,
       std::shared_ptr(std::move(spec)),
       toRowType(partitioningScheme.outputLayout, typeParser_),
-      toVeloxSerdeKind(partitioningScheme.encoding),
-      outputTransportKind,
+      core::ShuffleOptions{
+          .transportKind = outputTransportKind,
+          .serdeKind = toVeloxSerdeKind(partitioningScheme.encoding)},
       sourceNode);
   return planFragment;
 }
@@ -3145,8 +3158,9 @@ core::PlanNodePtr VeloxQueryPlanConverterBase::toVeloxQueryPlan(
   return core::PartitionedOutputNode::single(
       node->id,
       toRowType(node->outputVariables, typeParser_),
-      "Presto",
-      std::string{core::TransportKind::kInMemory},
+      core::ShuffleOptions{
+          .transportKind = std::string{core::TransportKind::kInMemory},
+          .serdeKind = "Presto"},
       toVeloxQueryPlan(node->source, tableWriteInfo, taskId));
 }
 
@@ -3174,14 +3188,16 @@ core::PlanNodePtr VeloxInteractiveQueryPlanConverter::toVeloxQueryPlan(
         rowType,
         sortingKeys,
         sortingOrders,
-        toVeloxSerdeKind(node->encoding),
-        std::move(inputTransportKind));
+        core::ShuffleOptions{
+            .transportKind = std::move(inputTransportKind),
+            .serdeKind = toVeloxSerdeKind(node->encoding)});
   }
   return std::make_shared<core::ExchangeNode>(
       node->id,
       rowType,
-      toVeloxSerdeKind(node->encoding),
-      std::move(inputTransportKind));
+      core::ShuffleOptions{
+          .transportKind = std::move(inputTransportKind),
+          .serdeKind = toVeloxSerdeKind(node->encoding)});
 }
 
 connector::CommitStrategy
@@ -3226,8 +3242,9 @@ core::PlanFragment VeloxBatchQueryPlanConverter::toVeloxQueryPlan(
         partitionedOutputNode->id(),
         1,
         broadcastWriteNode->outputType(),
-        "Presto",
-        std::string{core::TransportKind::kInMemory},
+        core::ShuffleOptions{
+            .transportKind = std::string{core::TransportKind::kInMemory},
+            .serdeKind = "Presto"},
         {broadcastWriteNode});
     return planFragment;
   }
@@ -3329,8 +3346,9 @@ core::PlanNodePtr VeloxBatchQueryPlanConverter::toVeloxQueryPlan(
     return std::make_shared<core::ExchangeNode>(
         node->id,
         rowType,
-        "Presto",
-        std::string{core::TransportKind::kInMemory});
+        core::ShuffleOptions{
+            .transportKind = std::string{core::TransportKind::kInMemory},
+            .serdeKind = "Presto"});
   }
   // Partitioned shuffle exchange source.
   // Use MaterializedExchangeNode when batch exchange I/O is enabled, unless the
