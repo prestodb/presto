@@ -53,6 +53,12 @@ class SessionProperties : public SessionPropertiesProvider {
   static bool isCudfExchangeAvailable(
       const velox::core::QueryCtx* queryCtx = nullptr);
 
+  /// Maximum time without task progress in Presto-on-Spark, in milliseconds.
+  /// Zero disables the timeout. Defaults to the worker's
+  /// driver.cancel-tasks-with-stuck-operators-threshold-ms config.
+  static constexpr const char* kTaskNoProgressTimeoutMs =
+      "native_task_no_progress_timeout_ms";
+
   /// Enable simplified path in expression evaluation.
   static constexpr const char* kExprEvalSimplified =
       "native_simplified_expression_evaluation_enabled";
@@ -100,6 +106,12 @@ class SessionProperties : public SessionPropertiesProvider {
 
   static constexpr const char* kMaxSpillBytes = "native_max_spill_bytes";
 
+  /// Maximum size in bytes of the Bloom filter that a hash join builds from its
+  /// build-side keys and pushes down to the probe-side table scan. 0 disables
+  /// the push-down.
+  static constexpr const char* kHashProbeBloomFilterPushdownMaxSize =
+      "native_hash_probe_bloom_filter_pushdown_max_size";
+
   /// Enable the adaptive per-tier RPC rate limiter on the native worker.
   static constexpr const char* kRpcRateLimiterAdaptiveEnabled =
       "native_rpc_ratelimiter_adaptive_enabled";
@@ -116,6 +128,11 @@ class SessionProperties : public SessionPropertiesProvider {
   /// Legacy ceiling for the per-tier RPC rate limiter.
   static constexpr const char* kRpcRateLimiterMaxLimit =
       "native_rpc_ratelimiter_max_limit";
+
+  /// Whether native_rpc_ratelimiter_max_limit can only lower a function's
+  /// ceiling instead of replacing it.
+  static constexpr const char* kRpcRateLimiterTightenLimit =
+      "native_rpc_ratelimiter_tighten_limit";
 
   /// Versioned hard ceiling. Minus one preserves legacy semantics.
   static constexpr const char* kRpcRateLimiterHardLimit =

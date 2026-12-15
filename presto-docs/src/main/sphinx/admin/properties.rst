@@ -905,6 +905,18 @@ Enables optimization for aggregations on dictionaries.
 
 The corresponding session property is :ref:`admin/properties-session:\`\`dictionary_aggregation\`\``.
 
+``optimizer.rewrite-case-to-map-input-filter``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``boolean``
+* **Default value:** ``true``
+
+When a filter compares a ``CASE`` expression on a single column with constants, replace the
+comparison with an ``IN`` filter on that column that can be pushed into the table scan, instead of
+rewriting the ``CASE`` to a map lookup.
+
+The corresponding session property is :ref:`admin/properties-session:\`\`rewrite_case_to_map_input_filter\`\``.
+
 ``optimizer.optimize-cascading-filters-and-projections``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -1330,6 +1342,19 @@ being collected by ``ANALYZE``, and also prevents the existing histograms from b
 during query optimization. This behavior can be controlled on a per-query basis using the
 ``optimizer_use_histograms`` session property.
 
+``optimizer.disjoint-string-or-estimation-enabled``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``boolean``
+* **Default Value:** ``true``
+
+Estimates the row count of an ``OR`` as the sum of its branches when the branches cannot
+both be true because they require different literal values of the same string column,
+such as ``(name = 'a' AND kind = 'x') OR (name = 'b' AND kind = 'y')``. When set to ``false``,
+such an ``OR`` is estimated with the row count of a single branch.
+
+The corresponding session property is :ref:`admin/properties-session:\`\`disjoint_string_or_estimation_enabled\`\``.
+
 ``optimizer.skip-pushdown-through-exchange-for-remote-projection``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -1432,6 +1457,23 @@ Planner Properties
 
 Maximum running time for the query analyzer in case the processing takes too long or is stuck in an infinite loop.
 When timeout expires the planner thread is interrupted and throws exception.
+
+``planner.report-interrupted-planning-as-timeout``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``boolean``
+* **Default value:** ``false``
+
+When ``planner.query-analyzer-timeout`` expires, the planner thread is interrupted. A call blocked at
+that moment, such as a Metastore request, may report its own error before the planner checks for the timeout,
+so the query fails with that call's error, such as a Metastore error.
+When enabled, a failure that occurs after the timeout expired, and whose cause chain contains that interrupt,
+is reported as ``QUERY_PLANNING_TIMEOUT`` instead, with the original error kept as the cause.
+The scope includes analysis, planning, and the permission check and scheduler creation that follow.
+Other failures, including ``EXPLAIN (TYPE VALIDATE)``, still report their own error.
+When disabled, no query reports these failures as ``QUERY_PLANNING_TIMEOUT``, even one that sets the session property to ``true``.
+
+The corresponding session property is :ref:`admin/properties-session:\`\`report_interrupted_planning_as_timeout\`\``.
 
 Regular Expression Function Properties
 --------------------------------------

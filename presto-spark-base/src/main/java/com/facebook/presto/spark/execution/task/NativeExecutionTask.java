@@ -14,6 +14,7 @@
 package com.facebook.presto.spark.execution.task;
 
 import com.facebook.airlift.log.Logger;
+import com.facebook.airlift.units.Duration;
 import com.facebook.presto.Session;
 import com.facebook.presto.execution.TaskId;
 import com.facebook.presto.execution.TaskInfo;
@@ -69,6 +70,7 @@ public class NativeExecutionTask
     private final Optional<HttpNativeExecutionTaskResultFetcher> taskResultFetcher;
     private final Object taskFinishedOrHasResult = new Object();
 
+    @Deprecated
     public NativeExecutionTask(
             TaskId taskId,
             Session session,
@@ -81,6 +83,31 @@ public class NativeExecutionTask
             ScheduledExecutorService scheduledExecutorService,
             TaskManagerConfig taskManagerConfig)
     {
+        this(
+                taskId,
+                session,
+                workerClient,
+                planFragment,
+                sources,
+                tableWriteInfo,
+                shuffleWriteInfo,
+                broadcastBasePath,
+                scheduledExecutorService,
+                requireNonNull(taskManagerConfig, "taskManagerConfig is null").getInfoUpdateInterval());
+    }
+
+    public NativeExecutionTask(
+            TaskId taskId,
+            Session session,
+            PrestoSparkHttpTaskClient workerClient,
+            PlanFragment planFragment,
+            List<TaskSource> sources,
+            TableWriteInfo tableWriteInfo,
+            Optional<String> shuffleWriteInfo,
+            Optional<String> broadcastBasePath,
+            ScheduledExecutorService scheduledExecutorService,
+            Duration taskInfoUpdateInterval)
+    {
         this.taskId = requireNonNull(taskId, "taskId is null");
         this.session = requireNonNull(session, "session is null");
         this.planFragment = requireNonNull(planFragment, "planFragment is null");
@@ -90,13 +117,13 @@ public class NativeExecutionTask
         this.sources = requireNonNull(sources, "sources is null");
         this.workerClient = requireNonNull(workerClient, "workerClient is null");
         this.outputBuffers = createInitialEmptyOutputBuffers(planFragment.getPartitioningScheme().getPartitioning().getHandle()).withNoMoreBufferIds();
-        requireNonNull(taskManagerConfig, "taskManagerConfig is null");
+        requireNonNull(taskInfoUpdateInterval, "taskInfoUpdateInterval is null");
         requireNonNull(scheduledExecutorService, "scheduledExecutorService is null");
         this.taskInfoFetcher = new HttpNativeExecutionTaskInfoFetcher(
                 taskId,
                 scheduledExecutorService,
                 this.workerClient,
-                taskManagerConfig.getInfoUpdateInterval(),
+                taskInfoUpdateInterval,
                 taskFinishedOrHasResult);
         if (!shuffleWriteInfo.isPresent()) {
             this.taskResultFetcher = Optional.of(new HttpNativeExecutionTaskResultFetcher(

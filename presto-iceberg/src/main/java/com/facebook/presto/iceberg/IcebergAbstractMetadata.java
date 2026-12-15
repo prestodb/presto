@@ -123,6 +123,7 @@ import org.apache.iceberg.ManifestFile;
 import org.apache.iceberg.ManifestFiles;
 import org.apache.iceberg.MetadataColumns;
 import org.apache.iceberg.MetricsConfig;
+import org.apache.iceberg.MetricsModes.MetricsMode;
 import org.apache.iceberg.MetricsModes.None;
 import org.apache.iceberg.OverwriteFiles;
 import org.apache.iceberg.PartitionField;
@@ -175,6 +176,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
 
@@ -784,22 +787,29 @@ public abstract class IcebergAbstractMetadata
         return finishInsert(session, (IcebergOutputTableHandle) tableHandle, fragments);
     }
 
+    public IcebergWriteLocation getWriteLocation(ConnectorSession session, Table icebergTable)
+    {
+        return IcebergWriteLocation.forTable(icebergTable);
+    }
+
     protected ConnectorInsertTableHandle beginIcebergTableInsert(ConnectorSession session, IcebergTableHandle table, Table icebergTable, List<String> insertColumnNames)
     {
         validateBranchExists(table, icebergTable);
         validateGeospatialWrite(icebergTable);
         // Return value (file schema) is intentionally ignored here; IcebergFileWriterFactory recomputes it per writer.
         UnknownUtils.validateWritable(icebergTable.schema());
+        IcebergWriteLocation writeLocation = getWriteLocation(session, icebergTable);
         return new IcebergInsertTableHandle(
                 table.getSchemaName(),
                 table.getIcebergTableName(),
                 toPrestoSchema(icebergTable.schema(), typeManager),
                 toPrestoPartitionSpec(icebergTable.spec(), typeManager),
                 getColumnsForWrite(icebergTable.schema(), icebergTable.spec(), typeManager),
-                icebergTable.location(),
+                writeLocation.getLocation(),
+                writeLocation.isIncludePartitionPaths(),
                 getFileFormat(icebergTable),
                 getCompressionCodec(session),
-                icebergTable.properties(),
+                writeLocation.getStorageProperties(),
                 getSupportedSortFields(icebergTable.schema(), icebergTable.sortOrder()),
                 Optional.empty(),
                 toIcebergFieldNames(session, icebergTable.schema(), insertColumnNames));
@@ -1266,6 +1276,7 @@ public abstract class IcebergAbstractMetadata
         Map<String, DeleteFile> existingDeletionVectors = formatVersion >= MIN_FORMAT_VERSION_FOR_DELETION_VECTORS
                 ? enumerateExistingDeletionVectors(icebergTable, icebergTableHandle.getIcebergTableName().getSnapshotId())
                 : ImmutableMap.of();
+        IcebergWriteLocation writeLocation = getWriteLocation(session, icebergTable);
 
         IcebergInsertTableHandle insertHandle = IcebergInsertTableHandle.forMergeOnRead(
                 icebergTableHandle.getSchemaName(),
@@ -1273,10 +1284,11 @@ public abstract class IcebergAbstractMetadata
                 toPrestoSchema(icebergTable.schema(), typeManager),
                 toPrestoPartitionSpec(icebergTable.spec(), typeManager),
                 getColumnsForWrite(icebergTable.schema(), icebergTable.spec(), typeManager),
-                icebergTable.location(),
+                writeLocation.getLocation(),
+                writeLocation.isIncludePartitionPaths(),
                 getFileFormat(icebergTable),
                 getCompressionCodec(session),
-                icebergTable.properties(),
+                writeLocation.getStorageProperties(),
                 getSupportedSortFields(icebergTable.schema(), icebergTable.sortOrder()),
                 Optional.empty(),
                 existingDeletionVectors);
@@ -1477,9 +1489,9 @@ public abstract class IcebergAbstractMetadata
     public TableStatisticsMetadata getStatisticsCollectionMetadata(ConnectorSession session, ConnectorTableMetadata tableMetadata)
     {
         Table table = getIcebergTable(session, tableMetadata.getTable());
-        MetricsConfig metricsConfig = MetricsConfig.forTable(table);
+        Function<String, MetricsMode> metricsModes = getColumnMetricsModes(session, table);
         Set<ColumnStatisticMetadata> columnStatistics = tableMetadata.getColumns().stream()
-                .filter(column -> !column.isHidden() && metricsConfig.columnMode(column.getName()) != None.get())
+                .filter(column -> !column.isHidden() && metricsModes.apply(column.getName()) != None.get())
                 .flatMap(meta -> getSupportedColumnStatistics(session, meta.getName(), meta.getType()).stream())
                 .collect(toImmutableSet());
 
@@ -1758,6 +1770,35 @@ public abstract class IcebergAbstractMetadata
     {
         return findTopLevelColumnIfPresent(schema, columnName)
                 .orElseThrow(() -> new PrestoException(COLUMN_NOT_FOUND, format("Column '%s' does not exist", columnName)));
+    }
+
+    /**
+     * Returns the Iceberg metrics mode for each engine column name of {@code table}.
+     *
+     * <p>{@link MetricsConfig} keys per-column modes by the exact Iceberg name, while the engine's column name is
+     * the Iceberg name passed through {@link #normalizeIdentifier}. The name is therefore resolved to the
+     * top-level field it came from: an exact match first, then the first field whose normalized name equals it.
+     * Comparing normalized names, rather than {@link String#equalsIgnoreCase}, also matches names whose
+     * lowercase form has a different length, such as one containing U+0130. A name that matches no field is
+     * looked up as given, which only matches a lowercase per-column property and otherwise yields the default mode.
+     */
+    protected Function<String, MetricsMode> getColumnMetricsModes(ConnectorSession session, Table table)
+    {
+        return getColumnMetricsModes(table.schema(), MetricsConfig.forTable(table), name -> normalizeIdentifier(session, name));
+    }
+
+    @VisibleForTesting
+    static Function<String, MetricsMode> getColumnMetricsModes(Schema schema, MetricsConfig metricsConfig, UnaryOperator<String> normalizeIdentifier)
+    {
+        Set<String> icebergNames = new HashSet<>();
+        Map<String, String> icebergNamesByNormalizedName = new HashMap<>();
+        for (NestedField column : schema.columns()) {
+            icebergNames.add(column.name());
+            icebergNamesByNormalizedName.putIfAbsent(normalizeIdentifier.apply(column.name()), column.name());
+        }
+        return columnName -> metricsConfig.columnMode(icebergNames.contains(columnName)
+                ? columnName
+                : icebergNamesByNormalizedName.getOrDefault(columnName, columnName));
     }
 
     private static Optional<NestedField> findTopLevelColumnIfPresent(Schema schema, String columnName)
@@ -2332,6 +2373,7 @@ public abstract class IcebergAbstractMetadata
         Map<String, DeleteFile> existingDeletionVectors = formatVersion >= MIN_FORMAT_VERSION_FOR_DELETION_VECTORS
                 ? enumerateExistingDeletionVectors(icebergTable, handle.getIcebergTableName().getSnapshotId())
                 : ImmutableMap.of();
+        IcebergWriteLocation writeLocation = getWriteLocation(session, icebergTable);
 
         return new IcebergDeleteTableHandle(
                 handle.getSchemaName(),
@@ -2339,10 +2381,11 @@ public abstract class IcebergAbstractMetadata
                 toPrestoSchema(icebergTable.schema(), typeManager),
                 toPrestoPartitionSpec(icebergTable.spec(), typeManager),
                 getColumns(icebergTable.schema(), icebergTable.spec(), typeManager),
-                icebergTable.location(),
+                writeLocation.getLocation(),
+                writeLocation.isIncludePartitionPaths(),
                 getFileFormat(icebergTable),
                 getCompressionCodec(session),
-                icebergTable.properties(),
+                writeLocation.getStorageProperties(),
                 getSupportedSortFields(icebergTable.schema(), icebergTable.sortOrder()),
                 Optional.empty(),
                 fileContent,
@@ -2847,16 +2890,18 @@ public abstract class IcebergAbstractMetadata
     {
         IcebergTableHandle handle = (IcebergTableHandle) tableHandle;
         Table icebergTable = getIcebergTable(session, handle.getSchemaTableName());
+        IcebergWriteLocation writeLocation = getWriteLocation(session, icebergTable);
         IcebergOutputTableHandle outputTableHandle = new IcebergOutputTableHandle(
                 handle.getSchemaName(),
                 handle.getIcebergTableName(),
                 toPrestoSchema(icebergTable.schema(), typeManager),
                 toPrestoPartitionSpec(icebergTable.spec(), typeManager),
                 handle.getUpdatedColumns(),
-                icebergTable.location(),
+                writeLocation.getLocation(),
+                writeLocation.isIncludePartitionPaths(),
                 getFileFormat(icebergTable),
                 getCompressionCodec(session),
-                icebergTable.properties(),
+                writeLocation.getStorageProperties(),
                 handle.getSortOrder());
         finishWrite(session, handle.getSchemaTableName(), outputTableHandle, fragments, UPDATE_AFTER,
                 this.transactionContext.getQueryWriteScope(session.getQueryId()));
@@ -3535,16 +3580,18 @@ public abstract class IcebergAbstractMetadata
                 || status.getPartitionsFromBaseTables().values().stream()
                 .anyMatch(p -> p.getPredicateDisjuncts().isEmpty()));
 
+        IcebergWriteLocation writeLocation = getWriteLocation(session, storageTable);
         return new IcebergInsertTableHandle(
                 storageTableHandle.getSchemaName(),
                 storageTableHandle.getIcebergTableName(),
                 toPrestoSchema(storageTable.schema(), typeManager),
                 toPrestoPartitionSpec(storageTable.spec(), typeManager),
                 getColumns(storageTable.schema(), storageTable.spec(), typeManager),
-                storageTable.location(),
+                writeLocation.getLocation(),
+                writeLocation.isIncludePartitionPaths(),
                 getFileFormat(storageTable),
                 getCompressionCodec(session),
-                storageTable.properties(),
+                writeLocation.getStorageProperties(),
                 getSupportedSortFields(storageTable.schema(), storageTable.sortOrder()),
                 Optional.of(materializedViewName),
                 fullRefreshRequired);

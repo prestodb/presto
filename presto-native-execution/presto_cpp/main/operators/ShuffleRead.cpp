@@ -39,8 +39,9 @@ ShuffleRead::ShuffleRead(
           std::make_shared<core::ExchangeNode>(
               shuffleReadNode->id(),
               shuffleReadNode->outputType(),
-              "CompactRow",
-              std::string{core::TransportKind::kInMemory}),
+              core::ShuffleOptions{
+                  .transportKind = std::string{core::TransportKind::kInMemory},
+                  .serdeKind = "CompactRow"}),
           exchangeClient,
           "ShuffleRead") {
   initStats();

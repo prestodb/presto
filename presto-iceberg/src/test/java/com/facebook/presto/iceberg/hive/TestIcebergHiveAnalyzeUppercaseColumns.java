@@ -61,6 +61,12 @@ public class TestIcebergHiveAnalyzeUppercaseColumns
         return hadoopWarehouseLocation;
     }
 
+    @Override
+    protected boolean collectsHiveMetastoreStatistics()
+    {
+        return true;
+    }
+
     @BeforeClass
     public void init()
             throws Exception
@@ -73,6 +79,7 @@ public class TestIcebergHiveAnalyzeUppercaseColumns
         Catalog hadoopCatalog = loadHadoopCatalog();
         setupUnpartitionedTable(hadoopCatalog, TABLE_NAME);
         setupPartitionedTable(hadoopCatalog, PARTITIONED_TABLE_NAME);
+        setupMetricsModeTables(hadoopCatalog);
     }
 
     @AfterClass
@@ -81,6 +88,7 @@ public class TestIcebergHiveAnalyzeUppercaseColumns
     {
         unregisterTableQuietly(TABLE_NAME);
         unregisterTableQuietly(PARTITIONED_TABLE_NAME);
+        unregisterMetricsModeTables();
         deleteRecursively(hadoopWarehouseLocation.toPath(), ALLOW_INSECURE);
     }
 

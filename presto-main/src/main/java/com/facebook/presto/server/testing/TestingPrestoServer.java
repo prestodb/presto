@@ -60,6 +60,7 @@ import com.facebook.presto.metadata.Metadata;
 import com.facebook.presto.nodeManager.PluginNodeManager;
 import com.facebook.presto.resourcemanager.ResourceManagerClusterStateProvider;
 import com.facebook.presto.security.AccessControlManager;
+import com.facebook.presto.server.AsyncPageTransportModule;
 import com.facebook.presto.server.GracefulShutdownHandler;
 import com.facebook.presto.server.InternalCommunicationConfig;
 import com.facebook.presto.server.PluginManager;
@@ -387,6 +388,7 @@ public class TestingPrestoServer
         }
 
         modules.addAll(additionalModules);
+        modules.add(new AsyncPageTransportModule());
 
         Bootstrap app = new Bootstrap(modules.build());
 

@@ -250,10 +250,17 @@ deployment may install a custom ``RpcExecutionPolicy`` to enable stats-driven
 resolution.
 
 ``BATCH_DEFERRED`` separates batch RPC execution into submission, polling, and
-collection stages. It requires native Presto-on-Spark, a phase-capable native
-runtime, a registered backend planner, and ``rpc_function_optimizer_enabled``
-set to ``true``. Unsupported deferred requests fail during planning. Function
-options override the session default when selecting the execution mode.
+collection stages. It requires native Presto-on-Spark with Spark 3, a
+phase-capable native runtime, a registered backend planner, and
+``rpc_function_optimizer_enabled`` set to ``true``. Unsupported deferred
+requests fail during planning. Function options override the session default
+when selecting the execution mode.
+
+Submission output is indeterminate because backend job identifiers can change
+when a task runs again. Native Presto-on-Spark fails the query if a submission
+task or a task consuming its output needs to retry, preventing results from
+different attempts from being combined. Native ``BATCH_DEFERRED`` execution
+requires ``spark_adaptive_query_execution_enabled`` to be ``false``.
 
 ``rpc_deferred_poll_task_count``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -495,6 +502,21 @@ Optimizer Properties
 Enables optimization for aggregations on dictionaries.
 
 The corresponding configuration property is :ref:`admin/properties:\`\`optimizer.dictionary-aggregation\`\``.
+
+``rewrite_case_to_map_input_filter``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``boolean``
+* **Default value:** ``true``
+
+When a filter compares a ``CASE`` expression on a single column with constants, for example
+``CASE WHEN x IN (1, 2) THEN 'a' WHEN x = 3 THEN 'b' ELSE 'c' END IN ('b')``, replace the
+comparison with ``x IN (<the WHEN values that produce a matching result>)``, here ``x IN (3)``.
+Otherwise the ``CASE`` is rewritten to a map lookup that hides the column from predicate pushdown;
+the ``IN`` can be pushed into the table scan, for example to skip partitions, files, or row groups.
+Not applied when the ``ELSE`` value is one of the constants compared against.
+
+The corresponding configuration property is :ref:`admin/properties:\`\`optimizer.rewrite-case-to-map-input-filter\`\``.
 
 ``optimize_cascading_filters_and_projections``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -1088,6 +1110,19 @@ translator extract per-column constraints for optimization. Only fires when the 
 (optionally through projections), and runs once before table layout selection. This optimization is
 flag-controlled and adds a small overhead from the extra predicates.
 
+``disjoint_string_or_estimation_enabled``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``boolean``
+* **Default value:** ``true``
+
+Estimates the row count of an ``OR`` as the sum of its branches when the branches cannot
+both be true because they require different literal values of the same string column,
+such as ``(name = 'a' AND kind = 'x') OR (name = 'b' AND kind = 'y')``. When set to ``false``,
+such an ``OR`` is estimated with the row count of a single branch.
+
+The corresponding configuration property is :ref:`admin/properties:\`\`optimizer.disjoint-string-or-estimation-enabled\`\``.
+
 
 JDBC Properties
 ---------------
@@ -1199,6 +1234,18 @@ Queries with higher priority are scheduled first than the ones with lower priori
 Use to configure how long a query can be queued before it is terminated.
 
 The corresponding configuration property is :ref:`admin/properties:\`\`query.max-queued-time\`\``.
+
+``report_interrupted_planning_as_timeout``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``boolean``
+* **Default value:** ``false``
+
+Report a failure caused by the ``query_analyzer_timeout`` interrupt as ``QUERY_PLANNING_TIMEOUT``.
+Setting it to ``false`` turns this off for the query. Setting it to ``true`` has no effect unless
+the configuration property is enabled.
+
+The corresponding configuration property is :ref:`admin/properties:\`\`planner.report-interrupted-planning-as-timeout\`\``.
 
 View and Materialized View Properties
 --------------------------------------

@@ -17,7 +17,6 @@ import org.apache.spark.Partition;
 import org.apache.spark.SparkContext;
 import org.apache.spark.TaskContext;
 import org.apache.spark.rdd.RDD;
-import org.apache.spark.rdd.ZippedPartitionsBaseRDD;
 import org.apache.spark.rdd.ZippedPartitionsPartition;
 import scala.Tuple2;
 import scala.collection.Iterator;
@@ -56,7 +55,7 @@ import static java.util.Objects.requireNonNull;
  * The broadcast inputs are encapsulated in taskProcessor.
  */
 public class PrestoSparkTaskRdd<T extends PrestoSparkTaskOutput>
-        extends ZippedPartitionsBaseRDD<Tuple2<MutablePartitionId, T>>
+        extends PrestoSparkTaskRddBase<Tuple2<MutablePartitionId, T>>
 {
     private List<RDD<Tuple2<MutablePartitionId, PrestoSparkMutableRow>>> shuffleInputRdds;
     private List<String> shuffleInputFragmentIds;
@@ -70,6 +69,16 @@ public class PrestoSparkTaskRdd<T extends PrestoSparkTaskOutput>
             Map<String, RDD<Tuple2<MutablePartitionId, PrestoSparkMutableRow>>> shuffleInputRddMap,
             PrestoSparkTaskProcessor<T> taskProcessor)
     {
+        return create(context, taskSourceRdd, shuffleInputRddMap, taskProcessor, false);
+    }
+
+    public static <T extends PrestoSparkTaskOutput> PrestoSparkTaskRdd<T> create(
+            SparkContext context,
+            Optional<PrestoSparkTaskSourceRdd> taskSourceRdd,
+            Map<String, RDD<Tuple2<MutablePartitionId, PrestoSparkMutableRow>>> shuffleInputRddMap,
+            PrestoSparkTaskProcessor<T> taskProcessor,
+            boolean outputIndeterminate)
+    {
         requireNonNull(context, "context is null");
         requireNonNull(taskSourceRdd, "taskSourceRdd is null");
         requireNonNull(shuffleInputRddMap, "shuffleInputRdds is null");
@@ -80,7 +89,7 @@ public class PrestoSparkTaskRdd<T extends PrestoSparkTaskOutput>
             shuffleInputFragmentIds.add(entry.getKey());
             shuffleInputRdds.add(entry.getValue());
         }
-        return new PrestoSparkTaskRdd<>(context, taskSourceRdd, shuffleInputFragmentIds, shuffleInputRdds, taskProcessor);
+        return new PrestoSparkTaskRdd<>(context, taskSourceRdd, shuffleInputFragmentIds, shuffleInputRdds, taskProcessor, outputIndeterminate);
     }
 
     protected PrestoSparkTaskRdd(
@@ -90,7 +99,18 @@ public class PrestoSparkTaskRdd<T extends PrestoSparkTaskOutput>
             List<RDD<Tuple2<MutablePartitionId, PrestoSparkMutableRow>>> shuffleInputRdds,
             PrestoSparkTaskProcessor<T> taskProcessor)
     {
-        super(context, getRDDSequence(taskSourceRdd, shuffleInputRdds), false, fakeClassTag());
+        this(context, taskSourceRdd, shuffleInputFragmentIds, shuffleInputRdds, taskProcessor, false);
+    }
+
+    protected PrestoSparkTaskRdd(
+            SparkContext context,
+            Optional<PrestoSparkTaskSourceRdd> taskSourceRdd,
+            List<String> shuffleInputFragmentIds,
+            List<RDD<Tuple2<MutablePartitionId, PrestoSparkMutableRow>>> shuffleInputRdds,
+            PrestoSparkTaskProcessor<T> taskProcessor,
+            boolean outputIndeterminate)
+    {
+        super(context, getRDDSequence(taskSourceRdd, shuffleInputRdds), fakeClassTag(), outputIndeterminate);
         this.shuffleInputFragmentIds = shuffleInputFragmentIds;
         this.shuffleInputRdds = shuffleInputRdds;
         // Optional is not Java Serializable

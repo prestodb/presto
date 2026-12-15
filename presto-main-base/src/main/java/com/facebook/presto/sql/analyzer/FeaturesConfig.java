@@ -188,6 +188,7 @@ public class FeaturesConfig
 
     private Duration iterativeOptimizerTimeout = new Duration(3, MINUTES); // by default let optimizer wait a long time in case it retrieves some data from ConnectorMetadata
     private Duration queryAnalyzerTimeout = new Duration(3, MINUTES);
+    private boolean reportInterruptedPlanningAsTimeout;
     private boolean enableDynamicFiltering;
     private int dynamicFilteringMaxPerDriverRowCount = 100;
     private DataSize dynamicFilteringMaxPerDriverSize = new DataSize(10, KILOBYTE);
@@ -319,6 +320,7 @@ public class FeaturesConfig
     private boolean inferInequalityPredicates;
     private boolean pullUpExpressionFromLambda;
     private boolean rewriteConstantArrayContainsToIn;
+    private boolean rewriteCaseToMapInputFilter = true;
     private boolean rewriteExpressionWithConstantVariable = true;
     private boolean optimizeRowInPredicate;
     private boolean pushFilterThroughSelectingAggregation;
@@ -339,6 +341,7 @@ public class FeaturesConfig
     private boolean removeCrossJoinWithSingleConstantRow = true;
     private ViewSecurity defaultViewSecurityMode = DEFINER;
     private boolean useHistograms;
+    private boolean disjointStringOrEstimationEnabled = true;
 
     private boolean isInlineProjectionsOnValuesEnabled;
     private boolean evaluateFilterOnValues;
@@ -1449,6 +1452,19 @@ public class FeaturesConfig
     public FeaturesConfig setQueryAnalyzerTimeout(Duration timeout)
     {
         this.queryAnalyzerTimeout = timeout;
+        return this;
+    }
+
+    public boolean isReportInterruptedPlanningAsTimeout()
+    {
+        return this.reportInterruptedPlanningAsTimeout;
+    }
+
+    @Config("planner.report-interrupted-planning-as-timeout")
+    @ConfigDescription("Report an analysis or planning failure caused by the query analyzer timeout's interrupt as a planning timeout")
+    public FeaturesConfig setReportInterruptedPlanningAsTimeout(boolean reportInterruptedPlanningAsTimeout)
+    {
+        this.reportInterruptedPlanningAsTimeout = reportInterruptedPlanningAsTimeout;
         return this;
     }
 
@@ -3345,6 +3361,19 @@ public class FeaturesConfig
         return this;
     }
 
+    public boolean isRewriteCaseToMapInputFilterEnabled()
+    {
+        return rewriteCaseToMapInputFilter;
+    }
+
+    @Config("optimizer.rewrite-case-to-map-input-filter")
+    @ConfigDescription("In a filter, replace a comparison of a CASE that is rewritten to a map lookup with constants by an IN filter on the CASE input")
+    public FeaturesConfig setRewriteCaseToMapInputFilterEnabled(boolean rewriteCaseToMapInputFilter)
+    {
+        this.rewriteCaseToMapInputFilter = rewriteCaseToMapInputFilter;
+        return this;
+    }
+
     public boolean isUseHBOForScaledWriters()
     {
         return this.useHBOForScaledWriters;
@@ -3537,6 +3566,19 @@ public class FeaturesConfig
     public FeaturesConfig setUseHistograms(boolean useHistograms)
     {
         this.useHistograms = useHistograms;
+        return this;
+    }
+
+    public boolean isDisjointStringOrEstimationEnabled()
+    {
+        return disjointStringOrEstimationEnabled;
+    }
+
+    @Config("optimizer.disjoint-string-or-estimation-enabled")
+    @ConfigDescription("Estimate an OR whose branches pin a string column to different literals as the sum of its branches")
+    public FeaturesConfig setDisjointStringOrEstimationEnabled(boolean disjointStringOrEstimationEnabled)
+    {
+        this.disjointStringOrEstimationEnabled = disjointStringOrEstimationEnabled;
         return this;
     }
 

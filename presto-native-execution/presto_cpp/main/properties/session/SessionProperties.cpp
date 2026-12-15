@@ -23,6 +23,7 @@
 #include <folly/Conv.h>
 
 #include <velox/common/base/Exceptions.h>
+#include "presto_cpp/main/common/Configs.h"
 #include "presto_cpp/main/common/Utils.h"
 #include "velox/core/PlanNode.h"
 #include "velox/core/QueryConfig.h"
@@ -81,6 +82,18 @@ SessionProperties::SessionProperties() {
       false,
       kCudfExchangeEnabledConfig,
       "false");
+
+  addSessionProperty(
+      kTaskNoProgressTimeoutMs,
+      "Presto-on-Spark only. Maximum time without task progress in milliseconds. "
+      "Zero disables the timeout. Defaults to the worker's "
+      "driver.cancel-tasks-with-stuck-operators-threshold-ms config.",
+      BIGINT(),
+      false,
+      kTaskNoProgressTimeoutMs,
+      std::to_string(
+          SystemConfig::instance()
+              ->driverCancelTasksWithStuckOperatorsThresholdMs()));
 
   addSessionProperty(
       kExprEvalSimplified,
@@ -167,6 +180,16 @@ SessionProperties::SessionProperties() {
       std::to_string(c.maxSpillBytes()));
 
   addSessionProperty(
+      kHashProbeBloomFilterPushdownMaxSize,
+      "Native Execution only. Maximum size in bytes of the Bloom filter that a "
+      "hash join builds from its build-side keys and pushes down to the "
+      "probe-side table scan. 0 disables the push-down.",
+      BIGINT(),
+      false,
+      QueryConfig::kHashProbeBloomFilterPushdownMaxSize,
+      std::to_string(c.hashProbeBloomFilterPushdownMaxSize()));
+
+  addSessionProperty(
       kRpcRateLimiterAdaptiveEnabled,
       "Native Execution only. Enable the adaptive per-tier RPC rate limiter "
       "(AIMD on the backend rate-limit/timeout overload signal).",
@@ -204,6 +227,17 @@ SessionProperties::SessionProperties() {
       false,
       QueryConfig::kRpcRateLimiterMaxLimit,
       folly::to<std::string>(c.rpcRateLimiterMaxLimit()));
+
+  addSessionProperty(
+      kRpcRateLimiterTightenLimit,
+      "Native Execution only. When true, a positive "
+      "native_rpc_ratelimiter_max_limit can only lower the function ceiling "
+      "instead of replacing it: the smaller applies. Ignored when "
+      "native_rpc_ratelimiter_hard_limit is zero or more.",
+      BOOLEAN(),
+      false,
+      QueryConfig::kRpcRateLimiterTightenLimit,
+      util::boolToLowerCaseString(c.rpcRateLimiterTightenLimit()));
 
   addSessionProperty(
       kRpcRateLimiterHardLimit,

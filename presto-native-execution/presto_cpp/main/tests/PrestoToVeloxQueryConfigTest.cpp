@@ -55,6 +55,43 @@ class PrestoToVeloxQueryConfigTest : public testing::Test {
   }
 };
 
+TEST_F(PrestoToVeloxQueryConfigTest, taskNoProgressTimeoutOverride) {
+  constexpr uint64_t kWorkerTimeoutMs = 21 * 60 * 1000;
+  const auto* key = SessionProperties::kTaskNoProgressTimeoutMs;
+  auto session = createBasicSession();
+
+  const QueryConfig defaultConfig(toVeloxConfigs(session));
+  EXPECT_FALSE(defaultConfig.get<uint64_t>(key).has_value());
+  EXPECT_EQ(
+      defaultConfig.get<uint64_t>(key, kWorkerTimeoutMs), kWorkerTimeoutMs);
+  EXPECT_EQ(defaultConfig.get<uint64_t>(key, 0), 0);
+
+  session.systemProperties[key] = "3600000";
+  const QueryConfig overrideConfig(toVeloxConfigs(session));
+  EXPECT_EQ(overrideConfig.get<uint64_t>(key, kWorkerTimeoutMs), 3600000);
+  EXPECT_EQ(overrideConfig.get<uint64_t>(key, 0), 3600000);
+
+  session.systemProperties[key] = "0";
+  const QueryConfig disabledConfig(toVeloxConfigs(session));
+  EXPECT_EQ(disabledConfig.get<uint64_t>(key, kWorkerTimeoutMs), 0);
+
+  session.systemProperties.erase(key);
+  const QueryConfig nextQueryConfig(toVeloxConfigs(session));
+  EXPECT_EQ(
+      nextQueryConfig.get<uint64_t>(key, kWorkerTimeoutMs), kWorkerTimeoutMs);
+  EXPECT_EQ(overrideConfig.get<uint64_t>(key, kWorkerTimeoutMs), 3600000);
+}
+
+TEST_F(PrestoToVeloxQueryConfigTest, taskNoProgressTimeoutRejectsInvalid) {
+  auto session = createBasicSession();
+  for (const auto* value : {"-1", "abc", "10m", ""}) {
+    SCOPED_TRACE(value);
+    session.systemProperties[SessionProperties::kTaskNoProgressTimeoutMs] =
+        value;
+    EXPECT_THROW(toVeloxConfigs(session), VeloxUserError);
+  }
+}
+
 TEST_F(PrestoToVeloxQueryConfigTest, sessionPropertiesOverrideSystemConfigs) {
   // This test validates that session properties override system configs for
   // ALL entries in veloxToPrestoConfigMapping. If a new entry is added to the
@@ -359,11 +396,12 @@ TEST_F(PrestoToVeloxQueryConfigTest, sessionPropertiesOverrideSystemConfigs) {
 
       {.veloxConfigKey =
            core::QueryConfig::kHashProbeBloomFilterPushdownMaxSize,
-       .sessionPropertyKey = std::nullopt,
+       .sessionPropertyKey = std::make_optional<std::string>(
+           SessionProperties::kHashProbeBloomFilterPushdownMaxSize),
        .systemConfigKey =
            std::string(SystemConfig::kHashProbeBloomFilterPushdownMaxSize),
-       .sessionValue = "",
-       .differentSessionValue = "",
+       .sessionValue = "16777216",
+       .differentSessionValue = "1048576",
        .validator =
            [](const core::QueryConfig& config,
               const std::string& expectedValue) {

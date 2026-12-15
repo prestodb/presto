@@ -20,7 +20,6 @@ import com.facebook.presto.client.ServerInfo;
 import com.facebook.presto.execution.ExecutionFailureInfo;
 import com.facebook.presto.execution.TaskId;
 import com.facebook.presto.execution.TaskInfo;
-import com.facebook.presto.execution.TaskManagerConfig;
 import com.facebook.presto.execution.TaskState;
 import com.facebook.presto.execution.scheduler.TableWriteInfo;
 import com.facebook.presto.operator.TaskStats;
@@ -187,7 +186,7 @@ public class TestNativeTaskCompletion
         private TestingNativeTask(TaskInfo taskInfo, Session session, PrestoSparkHttpTaskClient workerClient, ScheduledExecutorService executor)
         {
             super(taskInfo.getTaskId(), session, workerClient, createPlanFragment(), ImmutableList.of(),
-                    new TableWriteInfo(Optional.empty(), Optional.empty()), Optional.of("shuffle-write"), Optional.empty(), executor, new TaskManagerConfig());
+                    new TableWriteInfo(Optional.empty(), Optional.empty()), Optional.of("shuffle-write"), Optional.empty(), executor, new Duration(1, SECONDS));
             this.taskInfo = taskInfo;
         }
 

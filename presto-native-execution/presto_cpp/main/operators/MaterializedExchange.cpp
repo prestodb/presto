@@ -62,8 +62,9 @@ MaterializedExchange::MaterializedExchange(
           std::make_shared<core::ExchangeNode>(
               materializedExchangeNode->id(),
               materializedExchangeNode->outputType(),
-              "CompactRow",
-              std::string{core::TransportKind::kInMemory}),
+              core::ShuffleOptions{
+                  .transportKind = std::string{core::TransportKind::kInMemory},
+                  .serdeKind = "CompactRow"}),
           exchangeClient,
           "MaterializedExchange") {}
 

@@ -17,7 +17,6 @@ import com.facebook.airlift.concurrent.BoundedExecutor;
 import com.facebook.airlift.configuration.AbstractConfigurationAwareModule;
 import com.facebook.airlift.discovery.client.ServiceAnnouncement;
 import com.facebook.airlift.http.client.HttpClient;
-import com.facebook.airlift.http.server.TheServlet;
 import com.facebook.airlift.json.JsonCodec;
 import com.facebook.airlift.json.JsonCodecFactory;
 import com.facebook.airlift.stats.GcMonitor;
@@ -276,8 +275,6 @@ import io.netty.buffer.PooledByteBufAllocator;
 import jakarta.annotation.PreDestroy;
 import jakarta.inject.Named;
 import jakarta.inject.Singleton;
-import jakarta.servlet.Filter;
-import jakarta.servlet.Servlet;
 
 import java.util.List;
 import java.util.Map;
@@ -868,16 +865,6 @@ public class ServerMainModule
         binder.install(new DriftNettyServerModule());
         driftServerBinder(binder).bindService(ThriftTaskService.class);
         driftServerBinder(binder).bindService(ThriftServerInfoService.class);
-
-        // Async page transport
-        newSetBinder(binder, Filter.class, TheServlet.class).addBinding()
-                .to(AsyncPageTransportForwardFilter.class).in(Scopes.SINGLETON);
-        binder.bind(AsyncPageTransportServlet.class).in(Scopes.SINGLETON);
-        newExporter(binder).export(AsyncPageTransportServlet.class).withGeneratedName();
-        newMapBinder(binder, String.class, Servlet.class, TheServlet.class)
-                .addBinding("/v1/task/async/*")
-                .to(AsyncPageTransportServlet.class)
-                .in(Scopes.SINGLETON);
 
         // cleanup
         binder.bind(ExecutorCleanup.class).in(Scopes.SINGLETON);

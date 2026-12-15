@@ -37,6 +37,7 @@ public class NativeWorkerSessionPropertyProvider
         implements WorkerSessionPropertyProvider
 {
     public static final String NATIVE_CUDF_EXCHANGE_ENABLED = "native_cudf_exchange_enabled";
+    public static final String NATIVE_TASK_NO_PROGRESS_TIMEOUT_MS = "native_task_no_progress_timeout_ms";
     public static final String NATIVE_SIMPLIFIED_EXPRESSION_EVALUATION_ENABLED = "native_simplified_expression_evaluation_enabled";
     public static final String NATIVE_EXPRESSION_MAX_ARRAY_SIZE_IN_REDUCE = "native_expression_max_array_size_in_reduce";
     public static final String NATIVE_EXPRESSION_MAX_COMPILED_REGEXES = "native_expression_max_compiled_regexes";
@@ -74,6 +75,7 @@ public class NativeWorkerSessionPropertyProvider
     public static final String NATIVE_ABANDON_PARTIAL_AGGREGATION_MIN_ROWS = "native_abandon_partial_aggregation_min_rows";
     public static final String NATIVE_ABANDON_PARTIAL_AGGREGATION_MIN_PCT = "native_abandon_partial_aggregation_min_pct";
     public static final String NATIVE_MAX_SPILL_BYTES = "native_max_spill_bytes";
+    public static final String NATIVE_HASH_PROBE_BLOOM_FILTER_PUSHDOWN_MAX_SIZE = "native_hash_probe_bloom_filter_pushdown_max_size";
     public static final String NATIVE_MAX_PAGE_PARTITIONING_BUFFER_SIZE = "native_max_page_partitioning_buffer_size";
     public static final String NATIVE_PARTITIONED_OUTPUT_EAGER_FLUSH = "native_partitioned_output_eager_flush";
     public static final String NATIVE_MAX_OUTPUT_BUFFER_SIZE = "native_max_output_buffer_size";
@@ -111,10 +113,15 @@ public class NativeWorkerSessionPropertyProvider
     public static final String NATIVE_RPC_RATELIMITER_MIN_LIMIT = "native_rpc_ratelimiter_min_limit";
     public static final String NATIVE_RPC_RATELIMITER_DECREASE_FACTOR = "native_rpc_ratelimiter_decrease_factor";
     public static final String NATIVE_RPC_RATELIMITER_MAX_LIMIT = "native_rpc_ratelimiter_max_limit";
+    public static final String NATIVE_RPC_RATELIMITER_TIGHTEN_LIMIT = "native_rpc_ratelimiter_tighten_limit";
     public static final String NATIVE_RPC_RATELIMITER_HARD_LIMIT = "native_rpc_ratelimiter_hard_limit";
     public static final String NATIVE_RPC_CONGESTION_BATCH_START_WINDOW = "native_rpc_congestion_batch_start_window";
     public static final String NATIVE_RPC_CONGESTION_ASYNC_GROWTH_MAX_WINDOW = "native_rpc_congestion_async_growth_max_window";
     public static final String NATIVE_RPC_CONGESTION_MAX_WINDOW = "native_rpc_congestion_max_window";
+
+    // Built-in default of the native worker's driver.cancel-tasks-with-stuck-operators-threshold-ms
+    // config, which applies when the session property is unset.
+    private static final long DEFAULT_NATIVE_TASK_NO_PROGRESS_TIMEOUT_MS = 40L * 60L * 1000L;
 
     private final List<PropertyMetadata<?>> sessionProperties;
 
@@ -130,6 +137,17 @@ public class NativeWorkerSessionPropertyProvider
                                 "different from setting it true, which fails the query on a worker without the transport.",
                         false,
                         !nativeExecution),
+                new PropertyMetadata<>(
+                        NATIVE_TASK_NO_PROGRESS_TIMEOUT_MS,
+                        "Presto-on-Spark only. Maximum time without task progress in milliseconds. " +
+                                "Zero disables the timeout. Defaults to the worker's " +
+                                "driver.cancel-tasks-with-stuck-operators-threshold-ms config.",
+                        BIGINT,
+                        Long.class,
+                        DEFAULT_NATIVE_TASK_NO_PROGRESS_TIMEOUT_MS,
+                        !nativeExecution,
+                        value -> validateNonNegativeLong(value, NATIVE_TASK_NO_PROGRESS_TIMEOUT_MS),
+                        object -> object),
                 booleanProperty(
                         NATIVE_SIMPLIFIED_EXPRESSION_EVALUATION_ENABLED,
                         "Native Execution only. Enable simplified path in expression evaluation",
@@ -366,6 +384,17 @@ public class NativeWorkerSessionPropertyProvider
                         "The max allowed spill bytes",
                         100L << 30,
                         !nativeExecution),
+                new PropertyMetadata<>(
+                        NATIVE_HASH_PROBE_BLOOM_FILTER_PUSHDOWN_MAX_SIZE,
+                        "Native Execution only. Maximum size in bytes of the Bloom filter that a hash join builds " +
+                                "from its build-side keys and pushes down to the probe-side table scan. 0 disables the push-down. " +
+                                "Must be non-negative.",
+                        BIGINT,
+                        Long.class,
+                        0L,
+                        !nativeExecution,
+                        value -> validateNonNegativeLong(value, NATIVE_HASH_PROBE_BLOOM_FILTER_PUSHDOWN_MAX_SIZE),
+                        object -> object),
                 booleanProperty(NATIVE_QUERY_TRACE_ENABLED,
                         "Enables query tracing.",
                         false,
@@ -593,6 +622,13 @@ public class NativeWorkerSessionPropertyProvider
                                 "Default 200; zero defers to the function or built-in legacy limit. " +
                                 "Superseded by native_rpc_ratelimiter_hard_limit when that property is non-negative.",
                         200L,
+                        !nativeExecution),
+                booleanProperty(
+                        NATIVE_RPC_RATELIMITER_TIGHTEN_LIMIT,
+                        "Native Execution only. When true, a positive native_rpc_ratelimiter_max_limit can only " +
+                                "lower the function ceiling instead of replacing it: the smaller applies. " +
+                                "Ignored when native_rpc_ratelimiter_hard_limit is zero or more.",
+                        false,
                         !nativeExecution),
                 longProperty(
                         NATIVE_RPC_RATELIMITER_HARD_LIMIT,

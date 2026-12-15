@@ -207,6 +207,18 @@ Native Execution only. Specifies the number of bits (N)
 used to calculate the spilling partition number for hash join and RowNumber operations.
 The partition number is determined as ``2`` raised to the power of N, defining how data is partitioned during the spill process.
 
+``native_hash_probe_bloom_filter_pushdown_max_size``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``bigint``
+* **Default value:** ``0``
+
+Native Execution only. Maximum size in bytes of the Bloom filter that a hash join
+builds from its build-side keys and pushes down to the probe-side table scan, so the
+scan can skip rows whose keys cannot match. ``0`` disables the push-down. Overrides
+the worker configuration property ``join.hash-probe-bloom-filter-pushdown-max-size``
+for the query.
+
 ``native_max_spill_bytes``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -409,6 +421,18 @@ in-memory HTTP exchange. Leaving the property unset is therefore not the same as
 UCX requires workers built with UCX exchange support and configured with ``cudf.enabled=true``
 and ``cudf.exchange=true``. All workers must have the same UCX exchange capabilities.
 Coordinator-facing exchanges continue to use HTTP.
+
+``native_task_no_progress_timeout_ms``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``bigint``
+* **Default value:** the worker's
+  :ref:`presto_cpp/properties:\`\`driver.cancel-tasks-with-stuck-operators-threshold-ms\`\``
+  value, ``2400000`` (40 minutes) unless configured
+
+Presto-on-Spark only. Maximum time, in milliseconds, that a native task can run without making
+progress before it is cancelled. Set this property to ``0`` to disable the timeout for the query.
+Negative values are rejected.
 
 ``native_max_output_buffer_size``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -663,8 +687,23 @@ default 0.5 halves the window. Only used when ``native_rpc_ratelimiter_adaptive_
 
 Native Execution only. Legacy session ceiling for the per-tier RPC rate limiter. Zero defers to
 the function ceiling or the built-in legacy limit; a positive value overrides the function
-ceiling. This property remains unchanged for coordinator/worker compatibility and is superseded by
+ceiling, or only lowers it when ``native_rpc_ratelimiter_tighten_limit`` is true. This property
+remains unchanged for coordinator/worker compatibility and is superseded by
 ``native_rpc_ratelimiter_hard_limit`` when that property is non-negative.
+
+``native_rpc_ratelimiter_tighten_limit``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``boolean``
+* **Default value:** ``false``
+
+Native Execution only. When true, a positive ``native_rpc_ratelimiter_max_limit`` can only lower
+the function ceiling instead of replacing it: the smaller of the two applies. Zero keeps its
+meaning. Unless ``native_rpc_ratelimiter_min_limit`` is set, the floor is at most the resulting
+ceiling times ``native_rpc_ratelimiter_decrease_factor``, so the limiter still backs off when the
+ceiling is at or below the default floor of 50. A ``native_rpc_ratelimiter_min_limit`` the session
+sets stays as given: at or above the ceiling, the limiter stays at the ceiling and does not back
+off. Ignored when ``native_rpc_ratelimiter_hard_limit`` is zero or more.
 
 ``native_rpc_ratelimiter_hard_limit``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
