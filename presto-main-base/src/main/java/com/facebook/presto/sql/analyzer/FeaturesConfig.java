@@ -320,6 +320,7 @@ public class FeaturesConfig
     private boolean inferInequalityPredicates;
     private boolean pullUpExpressionFromLambda;
     private boolean rewriteConstantArrayContainsToIn;
+    private boolean rewriteCaseToMapInputFilter = true;
     private boolean rewriteExpressionWithConstantVariable = true;
     private boolean optimizeRowInPredicate;
     private boolean pushFilterThroughSelectingAggregation;
@@ -3357,6 +3358,19 @@ public class FeaturesConfig
     public FeaturesConfig setRewriteConstantArrayContainsToInEnabled(boolean rewriteConstantArrayContainsToIn)
     {
         this.rewriteConstantArrayContainsToIn = rewriteConstantArrayContainsToIn;
+        return this;
+    }
+
+    public boolean isRewriteCaseToMapInputFilterEnabled()
+    {
+        return rewriteCaseToMapInputFilter;
+    }
+
+    @Config("optimizer.rewrite-case-to-map-input-filter")
+    @ConfigDescription("In a filter, replace a comparison of a CASE that is rewritten to a map lookup with constants by an IN filter on the CASE input")
+    public FeaturesConfig setRewriteCaseToMapInputFilterEnabled(boolean rewriteCaseToMapInputFilter)
+    {
+        this.rewriteCaseToMapInputFilter = rewriteCaseToMapInputFilter;
         return this;
     }
 

@@ -905,6 +905,18 @@ Enables optimization for aggregations on dictionaries.
 
 The corresponding session property is :ref:`admin/properties-session:\`\`dictionary_aggregation\`\``.
 
+``optimizer.rewrite-case-to-map-input-filter``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``boolean``
+* **Default value:** ``true``
+
+When a filter compares a ``CASE`` expression on a single column with constants, replace the
+comparison with an ``IN`` filter on that column that can be pushed into the table scan, instead of
+rewriting the ``CASE`` to a map lookup.
+
+The corresponding session property is :ref:`admin/properties-session:\`\`rewrite_case_to_map_input_filter\`\``.
+
 ``optimizer.optimize-cascading-filters-and-projections``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
