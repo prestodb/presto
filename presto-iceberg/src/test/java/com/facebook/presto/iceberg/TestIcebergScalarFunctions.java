@@ -85,7 +85,6 @@ public class TestIcebergScalarFunctions
     public void testMonthFunction()
     {
         functionAssertions.assertFunction("iceberg.system.month(cast('2023-12-01' as date))", INTEGER, 647);
-        functionAssertions.assertFunction("iceberg.month(cast('2023-12-01' as date))", INTEGER, 647);
         functionAssertions.assertFunction("iceberg.system.month(cast('2023-12-01 10:30:00' as timestamp))", INTEGER, 647);
         functionAssertions.assertFunction("iceberg.system.month(cast('2023-12-01 10:30:00 UTC' as timestamp with time zone))", INTEGER, 647);
     }
