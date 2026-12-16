@@ -106,5 +106,10 @@ public class InMemoryHistoryBasedPlanStatisticsProvider
     public void clearCache()
     {
         cache.clear();
+        // Drop permits released by stats recorded without a matching wait
+        // (e.g. untracked queries). Otherwise the next test's
+        // waitProcessQueryEvents returns immediately on the stale permit and
+        // asserts history stats before its own query's stats are recorded.
+        semaphore.drainPermits();
     }
 }
