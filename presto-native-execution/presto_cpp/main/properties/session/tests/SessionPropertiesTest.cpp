@@ -65,6 +65,8 @@ TEST_F(SessionPropertiesTest, validateMapping) {
       {SessionProperties::kMaxSpillBytes, core::QueryConfig::kMaxSpillBytes},
       {SessionProperties::kHashProbeBloomFilterPushdownMaxSize,
        core::QueryConfig::kHashProbeBloomFilterPushdownMaxSize},
+      {SessionProperties::kHashProbeStringDynamicFilterPushdownEnabled,
+       core::QueryConfig::kHashProbeStringDynamicFilterPushdownEnabled},
       {SessionProperties::kRpcRateLimiterAdaptiveEnabled,
        core::QueryConfig::kRpcRateLimiterAdaptiveEnabled},
       {SessionProperties::kRpcRateLimiterMinLimit,

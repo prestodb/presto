@@ -112,6 +112,11 @@ class SessionProperties : public SessionPropertiesProvider {
   static constexpr const char* kHashProbeBloomFilterPushdownMaxSize =
       "native_hash_probe_bloom_filter_pushdown_max_size";
 
+  /// Whether a hash join pushes a dynamic filter on VARCHAR and VARBINARY
+  /// build-side keys down to the probe-side table scan.
+  static constexpr const char* kHashProbeStringDynamicFilterPushdownEnabled =
+      "native_hash_probe_string_dynamic_filter_pushdown_enabled";
+
   /// Enable the adaptive per-tier RPC rate limiter on the native worker.
   static constexpr const char* kRpcRateLimiterAdaptiveEnabled =
       "native_rpc_ratelimiter_adaptive_enabled";
