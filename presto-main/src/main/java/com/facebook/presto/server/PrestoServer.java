@@ -249,11 +249,21 @@ public class PrestoServer
             PluginNodeManager pluginNodeManager = new PluginNodeManager(nodeManager, nodeInfo.getEnvironment());
             planCheckerProviderManager.loadPlanCheckerProviders(pluginNodeManager, authClientConfigs);
 
+            boolean nativeTableFunctionsEnabled = injector.getInstance(FeaturesConfig.class).isNativeTableFunctionsEnabled();
+            if (nativeTableFunctionsEnabled) {
+                injector.getInstance(FunctionAndTypeManager.class).loadTVFProviders(pluginNodeManager, authClientConfigs);
+            }
+
             injector.getInstance(ClientRequestFilterManager.class).loadClientRequestFilters();
             injector.getInstance(ExpressionOptimizerManager.class).loadExpressionOptimizerFactories(authClientConfigs);
 
             injector.getInstance(FunctionAndTypeManager.class)
                     .getBuiltInPluginFunctionNamespaceManager().triggerConflictCheckWithBuiltInFunctions();
+            if (nativeTableFunctionsEnabled) {
+                // Fetching the table functions waits for a native worker to register, so it must not block the start.
+                // The Java table functions stay in place until the native ones are loaded.
+                injector.getInstance(FunctionAndTypeManager.class).loadFunctionsFromTableFunctionRegistriesAsync();
+            }
 
             startAssociatedProcesses(injector);
 

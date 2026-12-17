@@ -145,6 +145,26 @@ incompatible with the cluster type are excluded. For example, when ``native-exec
 is ``true``, java-worker only session properties are excluded and the native-worker only
 session properties are included.
 
+``native-table-functions-enabled``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``boolean``
+* **Default value:** ``false``
+
+When ``true`` on a coordinator of a native cluster, the table functions of the native workers
+replace the Java ``system`` table functions. This requires the ``native-tvf`` plugin
+and at least one native worker, because the functions are fetched from a worker.
+The fetch runs in the background after the coordinator starts, so the start does not wait for a worker.
+It retries once a minute, up to 10 attempts, until a worker has registered. Until the fetch succeeds,
+the Java table functions stay in use, and they are replaced when it does.
+If the fetch fails, the coordinator logs an error and keeps the Java table functions.
+The functions are read from the sidecar when there is one, and otherwise from the worker with the
+smallest node identifier.
+
+The HTTP client that the coordinator uses to reach the workers for table functions can be configured
+in ``etc/tvf-providers/system.properties``, with the ``worker.http-client.`` prefix, for example
+``worker.http-client.request-timeout=30s``. The file is optional, and unknown properties are rejected.
+
 .. _tuning-memory:
 
 ``per-query-retry-limit``

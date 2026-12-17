@@ -14,6 +14,7 @@
 package com.facebook.presto.spi.function.table;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonProperty;
 
 import java.util.Objects;
 
@@ -24,11 +25,20 @@ import java.util.Objects;
 public class GenericTableReturnTypeSpecification
         extends ReturnTypeSpecification
 {
-    public static final GenericTableReturnTypeSpecification GENERIC_TABLE = new GenericTableReturnTypeSpecification();
+    public static final GenericTableReturnTypeSpecification GENERIC_TABLE = new GenericTableReturnTypeSpecification("");
     private static final String returnType = "GENERIC";
 
-    @JsonCreator
+    /**
+     * @deprecated kept so that plugins compiled against the previous SPI keep working. Use {@link #GENERIC_TABLE}.
+     */
+    @Deprecated
     public GenericTableReturnTypeSpecification()
+    {
+        this("");
+    }
+
+    @JsonCreator
+    public GenericTableReturnTypeSpecification(@JsonProperty("returnType") String returnType)
     {}
 
     @Override
