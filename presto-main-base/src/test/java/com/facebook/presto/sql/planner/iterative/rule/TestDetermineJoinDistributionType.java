@@ -13,6 +13,7 @@
  */
 package com.facebook.presto.sql.planner.iterative.rule;
 
+import com.facebook.presto.common.type.ArrayType;
 import com.facebook.presto.common.type.VarcharType;
 import com.facebook.presto.cost.CostComparator;
 import com.facebook.presto.cost.PlanNodeStatsEstimate;
@@ -51,6 +52,7 @@ import static com.facebook.presto.SystemSessionProperties.JOIN_DISTRIBUTION_TYPE
 import static com.facebook.presto.SystemSessionProperties.JOIN_MAX_BROADCAST_TABLE_SIZE;
 import static com.facebook.presto.SystemSessionProperties.QUERY_MAX_BROADCAST_MEMORY;
 import static com.facebook.presto.SystemSessionProperties.TREAT_LOW_CONFIDENCE_ZERO_ESTIMATION_AS_UNKNOWN_ENABLED;
+import static com.facebook.presto.SystemSessionProperties.UNNEST_SOURCE_SIZE_FOR_JOIN_FLIP_ENABLED;
 import static com.facebook.presto.SystemSessionProperties.USE_BROADCAST_WHEN_BUILDSIZE_SMALL_PROBESIDE_UNKNOWN;
 import static com.facebook.presto.common.type.BigintType.BIGINT;
 import static com.facebook.presto.common.type.VarcharType.createUnboundedVarcharType;
@@ -68,6 +70,7 @@ import static com.facebook.presto.sql.planner.assertions.PlanMatchPattern.enforc
 import static com.facebook.presto.sql.planner.assertions.PlanMatchPattern.equiJoinClause;
 import static com.facebook.presto.sql.planner.assertions.PlanMatchPattern.filter;
 import static com.facebook.presto.sql.planner.assertions.PlanMatchPattern.join;
+import static com.facebook.presto.sql.planner.assertions.PlanMatchPattern.unnest;
 import static com.facebook.presto.sql.planner.assertions.PlanMatchPattern.values;
 import static com.facebook.presto.sql.planner.iterative.Lookup.noLookup;
 import static com.facebook.presto.sql.planner.iterative.rule.DetermineJoinDistributionType.getSourceTablesSizeInBytes;
@@ -1785,6 +1788,72 @@ public class TestDetermineJoinDistributionType
                         Optional.of(PARTITIONED),
                         filter("true", values(ImmutableMap.of("B1", 0))),
                         values(ImmutableMap.of("A1", 0))));
+    }
+
+    @Test
+    public void testFlipWhenUnnestSourceMuchLarger()
+    {
+        VarcharType variableType = createUnboundedVarcharType(); // variable width so that average row size is respected
+        int aRows = 10_000;
+        int bRows = 1_000;
+
+        PlanNodeStatsEstimate aStatsEstimate = PlanNodeStatsEstimate.builder()
+                .setOutputRowCount(aRows)
+                .addVariableStatistics(ImmutableMap.of(
+                        new VariableReferenceExpression(Optional.empty(), "A1", variableType),
+                        new VariableStatsEstimate(0, 100, 0, 640000d * 10000, 10)))
+                .build();
+        PlanNodeStatsEstimate bStatsEstimate = PlanNodeStatsEstimate.builder()
+                .setOutputRowCount(bRows)
+                .addVariableStatistics(ImmutableMap.of(
+                        new VariableReferenceExpression(Optional.empty(), "B1", variableType),
+                        new VariableStatsEstimate(0, 100, 0, 640000d * 10000, 10)))
+                .build();
+
+        // the build side unnests a source 10x larger than the probe side; UnnestStatsRule does not estimate it
+        for (boolean unnestSourceSize : ImmutableList.of(false, true)) {
+            RuleAssert ruleAssert = assertDetermineJoinDistributionType()
+                    .setSystemProperty(JOIN_DISTRIBUTION_TYPE, JoinDistributionType.AUTOMATIC.name())
+                    .setSystemProperty(JOIN_MAX_BROADCAST_TABLE_SIZE, "100MB")
+                    .setSystemProperty(UNNEST_SOURCE_SIZE_FOR_JOIN_FLIP_ENABLED, Boolean.toString(unnestSourceSize))
+                    .overrideStats("valuesA", aStatsEstimate)
+                    .overrideStats("valuesB", bStatsEstimate)
+                    .on(p -> {
+                        VariableReferenceExpression a1 = p.variable("A1", variableType);
+                        VariableReferenceExpression array = p.variable("ARRAY", new ArrayType(BIGINT));
+                        VariableReferenceExpression element = p.variable("ELEMENT", BIGINT);
+                        VariableReferenceExpression b1 = p.variable("B1", variableType);
+                        return p.join(
+                                INNER,
+                                p.values(new PlanNodeId("valuesB"), bRows, b1),
+                                p.unnest(
+                                        p.values(new PlanNodeId("valuesA"), aRows, a1, array),
+                                        ImmutableList.of(a1),
+                                        ImmutableMap.of(array, ImmutableList.of(element)),
+                                        Optional.empty()),
+                                ImmutableList.of(new EquiJoinClause(b1, a1)),
+                                ImmutableList.of(b1, a1, element),
+                                Optional.empty());
+                    });
+            if (unnestSourceSize) {
+                ruleAssert.matches(join(
+                        INNER,
+                        ImmutableList.of(equiJoinClause("A1", "B1")),
+                        Optional.empty(),
+                        Optional.of(PARTITIONED),
+                        unnest(values(ImmutableMap.of("A1", 0, "ARRAY", 1))),
+                        values(ImmutableMap.of("B1", 0))));
+            }
+            else {
+                ruleAssert.matches(join(
+                        INNER,
+                        ImmutableList.of(equiJoinClause("B1", "A1")),
+                        Optional.empty(),
+                        Optional.of(PARTITIONED),
+                        values(ImmutableMap.of("B1", 0)),
+                        unnest(values(ImmutableMap.of("A1", 0, "ARRAY", 1)))));
+            }
+        }
     }
 
     @Test
