@@ -717,7 +717,7 @@ void to_json(json& j, const std::shared_ptr<PlanNode>& p) {
     j = *std::static_pointer_cast<ProjectNode>(p);
     return;
   }
-  if (type == "com.facebook.presto.sql.planner.plan.RowNumberNode") {
+  if (type == ".RowNumberNode") {
     j = *std::static_pointer_cast<RowNumberNode>(p);
     return;
   }
@@ -901,7 +901,7 @@ void from_json(const json& j, std::shared_ptr<PlanNode>& p) {
     p = std::static_pointer_cast<PlanNode>(k);
     return;
   }
-  if (type == "com.facebook.presto.sql.planner.plan.RowNumberNode") {
+  if (type == ".RowNumberNode") {
     std::shared_ptr<RowNumberNode> k = std::make_shared<RowNumberNode>();
     j.get_to(*k);
     p = std::static_pointer_cast<PlanNode>(k);
@@ -10402,12 +10402,12 @@ void from_json(const json& j, RowExpressionOptimizationResult& p) {
 } // namespace facebook::presto::protocol
 namespace facebook::presto::protocol {
 RowNumberNode::RowNumberNode() noexcept {
-  _type = "com.facebook.presto.sql.planner.plan.RowNumberNode";
+  _type = ".RowNumberNode";
 }
 
 void to_json(json& j, const RowNumberNode& p) {
   j = json::object();
-  j["@type"] = "com.facebook.presto.sql.planner.plan.RowNumberNode";
+  j["@type"] = ".RowNumberNode";
   to_json_key(j, "id", p.id, "RowNumberNode", "PlanNodeId", "id");
   to_json_key(j, "source", p.source, "RowNumberNode", "PlanNode", "source");
   to_json_key(

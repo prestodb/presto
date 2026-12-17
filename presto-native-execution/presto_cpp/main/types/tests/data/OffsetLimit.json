@@ -163,7 +163,7 @@
                     },
                     "sources":[
                       {
-                        "@type":"com.facebook.presto.sql.planner.plan.RowNumberNode",
+                        "@type":".RowNumberNode",
                         "id":"62",
                         "source":{
                           "@type":"com.facebook.presto.sql.planner.plan.RemoteSourceNode",
