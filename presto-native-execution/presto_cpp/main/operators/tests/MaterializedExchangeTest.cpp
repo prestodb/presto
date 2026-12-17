@@ -17,9 +17,11 @@
 #include <folly/synchronization/Baton.h>
 
 #include <boost/range/algorithm/find_if.hpp>
+#include <fmt/format.h>
 
 #include <chrono>
 #include <cstring>
+#include <memory>
 #include <thread>
 
 #include "presto_cpp/main/common/Configs.h"
@@ -37,6 +39,7 @@
 #include "velox/exec/Exchange.h"
 #include "velox/exec/HashPartitionFunction.h"
 #include "velox/exec/InMemoryExchangeClient.h"
+#include "velox/exec/PlanNodeStats.h"
 #include "velox/exec/tests/utils/AssertQueryBuilder.h"
 #include "velox/exec/tests/utils/OperatorTestBase.h"
 #include "velox/exec/tests/utils/PlanBuilder.h"
@@ -627,6 +630,69 @@ TEST_F(MaterializedExchangeTest, boundsCollectSizeForLargeInputBatch) {
   cleanupDirectory(tempDir_->getPath());
 }
 
+TEST_F(MaterializedExchangeTest, bufferStatsReportedOncePerTask) {
+  constexpr int numRows = 2'000;
+  constexpr int numPartitions = 4;
+  constexpr int numDrivers = 4;
+  presto::test::setupMutableSystemConfig();
+  SystemConfig::instance()->setValue(
+      std::string(
+          SystemConfig::
+              kExchangeMaterializationOutputBufferPerPartitionMaxBytes),
+      fmt::format("{}", 4L * 1024));
+  auto data = makeRowVector({
+      makeFlatVector<int64_t>(numRows, [](auto row) { return row; }),
+      makeFlatVector<std::string>(
+          numRows, [](auto row) { return fmt::format("stats-row-{}", row); }),
+  });
+  auto dataType = asRowType(data->type());
+
+  auto buffer = std::make_shared<MaterializedOutputBuffer>(
+      numPartitions,
+      localShuffleWriteInfo(tempDir_->getPath(), numPartitions),
+      ShuffleInterfaceFactory::factory(shuffleName_),
+      "stats.0.0.0.0",
+      rootPool_.get());
+  const std::vector<core::TypedExprPtr> keys{
+      std::make_shared<core::FieldAccessTypedExpr>(
+          dataType->childAt(0), dataType->nameOf(0))};
+  auto exchangeWriteNode = std::make_shared<MaterializedOutputNode>(
+      "exchangeWrite",
+      keys,
+      numPartitions,
+      dataType,
+      std::make_shared<exec::HashPartitionFunctionSpec>(
+          dataType, std::vector<column_index_t>{0}),
+      /*replicateNullsAndAny=*/false,
+      ShuffleWriterMetadata{},
+      exec::test::PlanBuilder().values({data}, true).planNode());
+
+  auto taskId = makeTaskId("write", 0);
+  MaterializedOutputBuffer::registerBuffer(taskId, buffer);
+  auto task = makeTask(taskId, exchangeWriteNode, 0);
+  task->start(numDrivers);
+  ASSERT_TRUE(
+      exec::test::TaskMonitor::waitForCompletion(*task.get(), 10'000'000));
+  MaterializedOutputBuffer::removeBuffer(taskId);
+
+  // The buffer and its writer are shared by every driver of the task, so the
+  // task must carry their totals once, not once per driver.
+  const auto bufferStats = buffer->stats();
+  const auto customStats =
+      exec::toPlanStats(task->taskStats()).at("exchangeWrite").customStats;
+  for (const auto& name :
+       {MaterializedOutputBuffer::kDrainedBytes,
+        MaterializedOutputBuffer::kTotalCollectCalls,
+        MaterializedOutputBuffer::kCurrentDrainThreshold}) {
+    SCOPED_TRACE(name);
+    const auto& taskMetric = customStats.at(std::string(name));
+    EXPECT_GT(taskMetric.sum, 0);
+    EXPECT_EQ(taskMetric.count, 1);
+    EXPECT_EQ(taskMetric.sum, bufferStats.at(std::string(name)).sum);
+  }
+  cleanupDirectory(tempDir_->getPath());
+}
+
 TEST_F(MaterializedExchangeTest, singlePartition) {
   auto data = makeRowVector({
       makeFlatVector<int32_t>({10, 20, 30}),
@@ -999,12 +1065,12 @@ TEST_F(MaterializedExchangeTest, abortFromActiveState) {
   buffer->enqueue(0, std::move(iobuf));
   EXPECT_GT(buffer->bufferedBytes(), 0);
 
-  buffer->abort();
+  EXPECT_TRUE(buffer->abort());
   EXPECT_EQ(buffer->state(), MaterializedOutputBuffer::State::kAborted);
   EXPECT_EQ(buffer->bufferedBytes(), 1024);
 
   // Second abort is a no-op (CAS fails, already kAborted).
-  buffer->abort();
+  EXPECT_FALSE(buffer->abort());
   EXPECT_EQ(buffer->state(), MaterializedOutputBuffer::State::kAborted);
 
   // Enqueue after abort is silently dropped (not a crash).
