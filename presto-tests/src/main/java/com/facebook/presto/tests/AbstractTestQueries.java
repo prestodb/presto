@@ -5805,6 +5805,23 @@ public abstract class AbstractTestQueries
         assertQuery("SELECT col, 'bla' as const_col, count(*) FROM (SELECT 1 as col) GROUP BY 1,2");
         assertQuery("SELECT 'bla' as const_col, count(*) FROM (SELECT 1 as col LIMIT 0) GROUP BY 1");
         assertQuery("SELECT AVG(x) FROM (SELECT 1 AS x, orderstatus FROM orders) GROUP BY x, orderstatus");
+
+        // Equality-filtered constant grouping keys (single, multi-column, pushed-down subquery filter, empty input)
+        assertQuery("SELECT orderstatus, count(*), sum(totalprice) FROM orders WHERE orderstatus = 'O' GROUP BY orderstatus");
+        assertQuery("SELECT orderstatus, orderpriority, count(*) FROM orders WHERE orderstatus = 'O' AND orderpriority = '1-URGENT' GROUP BY orderstatus, orderpriority");
+        assertQuery("SELECT * FROM (SELECT orderstatus, count(*) AS cnt FROM orders GROUP BY orderstatus) WHERE orderstatus = 'O'");
+        assertQueryReturnsEmptyResult("SELECT orderstatus, count(*) FROM orders WHERE orderstatus = 'NO_SUCH_STATUS' GROUP BY orderstatus");
+
+        // Mixed constant and non-constant grouping keys
+        assertQuery("SELECT orderstatus, orderpriority, count(*) FROM orders WHERE orderstatus = 'O' GROUP BY orderstatus, orderpriority");
+
+        // Mixed empty and non-empty grouping sets over a constant grouping key
+        assertQuery(
+                "SELECT orderstatus, count(*) FROM orders WHERE orderstatus = 'O' GROUP BY GROUPING SETS ((orderstatus), ())",
+                "SELECT orderstatus, count(*) FROM orders WHERE orderstatus = 'O' GROUP BY orderstatus UNION ALL SELECT NULL, count(*) FROM orders WHERE orderstatus = 'O'");
+        assertQuery(
+                "SELECT orderstatus, count(*) FROM orders WHERE orderstatus = 'NO_SUCH_STATUS' GROUP BY GROUPING SETS ((orderstatus), ())",
+                "SELECT CAST(NULL AS VARCHAR), count(*) FROM orders WHERE orderstatus = 'NO_SUCH_STATUS'");
     }
 
     @Test
