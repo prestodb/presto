@@ -47,6 +47,24 @@ name as one of the copied properties, the value from the ``WITH`` clause
 will be used. The default behavior is ``EXCLUDING PROPERTIES``. The
 ``INCLUDING PROPERTIES`` option maybe specified for at most one table.
 
+A column defined with ``AS expression`` is a derived column, i.e. its value in
+each row is meant to be the result of ``expression`` over the other columns of
+that row, that the expression refers to. Derived columns requires support from the connector.
+
+The expression:
+
+* must reference at least one column of the table, and cannot reference
+  another derived column, hidden columns, or the column itself.
+* must be deterministic, so it cannot use functions such as ``random()``, ``now()``,
+  ``current_timestamp``, or ``current_user``, nor the functions that take lambda such as ``transform()``.
+  Presto defines certain functions as deterministic because their value do not change during a
+  timeframe of a particular query, however their values change across the query boundary. The list of functions
+  such as above is not exhaustive and our attempts to restrict them in queries may also be not complete.
+  However, they should be avoided in a derived column expression.
+* cannot contain aggregations, window functions, subqueries or parameters
+* must have a type that can be inserted into the column, following the rules as :doc:`insert`
+
+``VIRTUAL`` derived columns are not supported yet.
 
 Examples
 --------
@@ -73,6 +91,14 @@ key constraint on column ``orderkey``::
       PRIMARY KEY (orderkey)
     )
     COMMENT 'A table to keep track of orders.'
+
+Create the table ``customers`` with a derived column ``email_lower`` that holds the lowercase from of ``email``::
+
+    CREATE TABLE customers (
+        custkey bigint,
+        email varchar,
+        email_lower varchar AS lower(email)
+    )
 
 Create the table ``bigger_orders`` using the columns from ``orders``
 plus additional columns at the start and end::

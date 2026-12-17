@@ -36,6 +36,7 @@ import com.facebook.presto.sql.tree.CreateTable;
 import com.facebook.presto.sql.tree.Expression;
 import com.facebook.presto.sql.tree.Identifier;
 import com.facebook.presto.sql.tree.LikeClause;
+import com.facebook.presto.sql.tree.Node;
 import com.facebook.presto.sql.tree.NodeRef;
 import com.facebook.presto.sql.tree.Parameter;
 import com.facebook.presto.sql.tree.TableElement;
@@ -68,6 +69,8 @@ import static com.facebook.presto.spi.StandardErrorCode.SYNTAX_ERROR;
 import static com.facebook.presto.spi.connector.ConnectorCapabilities.NOT_NULL_COLUMN_CONSTRAINT;
 import static com.facebook.presto.spi.connector.ConnectorCapabilities.SUPPORTS_UNKNOWN_COLUMN_TYPE;
 import static com.facebook.presto.sql.NodeUtils.mapFromProperties;
+import static com.facebook.presto.sql.analyzer.DerivedColumnAnalyzer.supportsDerivedColumns;
+import static com.facebook.presto.sql.analyzer.DerivedColumnAnalyzer.validateDerivedColumn;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.DUPLICATE_COLUMN_NAME;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.MISSING_TABLE;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.NOT_SUPPORTED;
@@ -120,6 +123,8 @@ public class CreateTableTask
         ConnectorId connectorId = getConnectorIdOrThrow(session, metadata, tableName.getCatalogName());
 
         LinkedHashMap<String, ColumnMetadata> columns = new LinkedHashMap<>();
+        // The statement element each column comes from, so errors about a column can point at it
+        Map<String, Node> columnElements = new HashMap<>();
         Map<String, Object> inheritedProperties = ImmutableMap.of();
         boolean includingProperties = false;
         List<TableConstraint<String>> constraints = new ArrayList<>();
@@ -175,6 +180,7 @@ public class CreateTableTask
                         .setProperties(columnProperties)
                         .setDerivedColumnSpec(derivedColumnSpec)
                         .build());
+                columnElements.put(name, column);
             }
             else if (element instanceof LikeClause) {
                 LikeClause likeClause = (LikeClause) element;
@@ -204,6 +210,7 @@ public class CreateTableTask
                                 throw new SemanticException(DUPLICATE_COLUMN_NAME, element, "Column name '%s' specified more than once", column.getName());
                             }
                             columns.put(column.getName(), column);
+                            columnElements.put(column.getName(), element);
                         });
             }
             else if (element instanceof ConstraintSpecification) {
@@ -212,6 +219,18 @@ public class CreateTableTask
             }
             else {
                 throw new PrestoException(GENERIC_INTERNAL_ERROR, "Invalid TableElement: " + element.getClass().getName());
+            }
+        }
+
+        // Derived columns are validated once all columns are known, since an expression can reference a column defined after it
+        List<ColumnMetadata> tableColumns = ImmutableList.copyOf(columns.values());
+        for (ColumnMetadata column : tableColumns) {
+            if (column.getDerivedColumnSpec().isPresent()) {
+                Node columnElement = columnElements.get(column.getName());
+                if (!supportsDerivedColumns(session, metadata, connectorId)) {
+                    throw new SemanticException(NOT_SUPPORTED, columnElement, "Catalog '%s' does not support derived columns", connectorId.getCatalogName());
+                }
+                validateDerivedColumn(session, metadata, tableName.getCatalogName(), column, tableColumns, columnElement, warningCollector);
             }
         }
 
@@ -244,7 +263,7 @@ public class CreateTableTask
 
         Map<String, Object> finalProperties = combineProperties(sqlProperties.keySet(), properties, inheritedProperties);
 
-        ConnectorTableMetadata tableMetadata = new ConnectorTableMetadata(toSchemaTableName(tableName), ImmutableList.copyOf(columns.values()), finalProperties, statement.getComment(), constraints, Collections.emptyMap());
+        ConnectorTableMetadata tableMetadata = new ConnectorTableMetadata(toSchemaTableName(tableName), tableColumns, finalProperties, statement.getComment(), constraints, Collections.emptyMap());
         try {
             metadata.createTable(session, tableName.getCatalogName(), tableMetadata, statement.isNotExists());
         }
