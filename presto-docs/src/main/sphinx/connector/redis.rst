@@ -225,7 +225,7 @@ Field           Required  Type           Description
 ``value``       optional  JSON object    Field definitions for data columns mapped to the value itself.
 =============== ========= ============== =============================
 
-Please refer to the `Kafka connector`_ page for the description of the ``dataFormat`` as well as various available decoders.
+Please refer to the :doc:`/connector/kafka` page for the description of the ``dataFormat`` as well as various available decoders.
 
 In addition to the above Kafka types, the Redis connector supports ``hash`` type for the ``value`` field which represent data stored in the Redis hash.
 
@@ -241,5 +241,3 @@ In addition to the above Kafka types, the Redis connector supports ``hash`` type
            ]
         }
     }
-
-.. _Kafka connector: ./kafka.html
