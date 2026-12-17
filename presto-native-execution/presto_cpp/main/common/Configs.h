@@ -652,6 +652,16 @@ class SystemConfig : public ConfigBase {
       kSharedArbitratorGlobalArbitrationAbortTimeRatio{
           "shared-arbitrator.global-arbitration-abort-time-ratio"};
 
+  /// The max time one abort by global arbitration waits for queries whose
+  /// memory reclaim is running. A query is aborted only with its reclaim lock
+  /// held, and a running reclaim holds that lock while it spills. Global
+  /// arbitration skips such a query and tries the next one. Once it has
+  /// waited this long in total, it tries the rest without waiting. It is only
+  /// in effect when 'shared-arbitrator.global-arbitration-enabled' is true.
+  static constexpr std::string_view
+      kSharedArbitratorGlobalArbitrationAbortWaitTime{
+          "shared-arbitrator.global-arbitration-abort-wait-time"};
+
   /// If true, global arbitration will not reclaim memory by spilling, but
   /// only by aborting. This flag is only effective if
   /// 'shared-arbitrator.global-arbitration-enabled' is true
@@ -1286,6 +1296,8 @@ class SystemConfig : public ConfigBase {
   std::string sharedArbitratorGlobalArbitrationMemoryReclaimPct() const;
 
   std::string sharedArbitratorGlobalArbitrationAbortTimeRatio() const;
+
+  std::string sharedArbitratorGlobalArbitrationAbortWaitTime() const;
 
   std::string sharedArbitratorGlobalArbitrationWithoutSpill() const;
 
