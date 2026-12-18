@@ -720,9 +720,11 @@ public class PlanOptimizers
 
         builder.add(new IterativeOptimizer(metadata, ruleStats, statsCalculator, estimatedExchangesCostCalculator,
                 new RewriteRowExpressions(expressionOptimizerManager).rules()));
+        // A filter's RPC calls are still in the filter here and are lifted by the second run below,
+        // so this run leaves rejecting unlowered BATCH_DEFERRED calls to that one.
         builder.add(new RpcFunctionOptimizer(rpcFunctionNames, statsCalculator, rpcExecutionPolicy,
                 featuresConfig.isNativeExecutionEnabled() && featuresConfig.isPrestoSparkExecutionEnvironment(),
-                metadata.getFunctionAndTypeManager(), deferredExecutionRegistry));
+                metadata.getFunctionAndTypeManager(), deferredExecutionRegistry, false));
 
         builder.add(new IterativeOptimizer(
                 metadata,
@@ -979,8 +981,15 @@ public class PlanOptimizers
                 statsCalculator,
                 costCalculator,
                 ImmutableSet.of(
-                        new RewriteFilterWithExternalFunctionToProject(metadata.getFunctionAndTypeManager()),
+                        // A filter's RPC calls are lifted here, after predicate push down has moved the
+                        // filter to its source, and not before RpcFunctionOptimizer's first run: a call lifted
+                        // while the filter is still above a join would be made for every joined row.
+                        new RewriteFilterWithExternalFunctionToProject(metadata.getFunctionAndTypeManager(), rpcFunctionNames),
                         new PlanRemoteProjections(metadata.getFunctionAndTypeManager()))));
+        // Lifts the RPC calls the rule above moved into projections.
+        builder.add(new RpcFunctionOptimizer(rpcFunctionNames, statsCalculator, rpcExecutionPolicy,
+                featuresConfig.isNativeExecutionEnabled() && featuresConfig.isPrestoSparkExecutionEnvironment(),
+                metadata.getFunctionAndTypeManager(), deferredExecutionRegistry));
 
         // Pass a supplier so that we pickup connector optimizers that are installed later
         builder.add(

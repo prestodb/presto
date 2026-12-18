@@ -33,6 +33,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -140,6 +141,21 @@ public class TestDriverSidecarFunctionRegistryTool
         DriverSidecarFunctionRegistryTool tool = newTool();
 
         assertThat(tool.getRpcFunctionNames()).containsExactly("rpc_fn");
+    }
+
+    @Test
+    public void testRpcFunctionNamesComputedOnce()
+    {
+        bindEndpoint("/v1/functions", "{\"RPC_FN\": [" + scalarMetaFragment(true) + "]}");
+        DriverSidecarFunctionRegistryTool tool = newTool();
+
+        Set<String> names = tool.getRpcFunctionNames();
+
+        assertThat(names).containsExactly("rpc_fn");
+        assertThat(tool.getRpcFunctionNames()).isSameAs(names);
+        tool.getWorkerFunctions();
+        assertThat(tool.getRpcFunctionNames()).isSameAs(names);
+        assertThat(fetchCount.get()).isEqualTo(1);
     }
 
     private void bindEndpoint(String path, String body)
