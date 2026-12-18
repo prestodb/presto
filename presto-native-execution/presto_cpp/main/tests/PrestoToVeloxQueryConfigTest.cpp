@@ -124,7 +124,8 @@ TEST_F(PrestoToVeloxQueryConfigTest, sessionPropertiesOverrideSystemConfigs) {
            [](const core::QueryConfig& config,
               const std::string& expectedValue) {
              EXPECT_EQ(
-                 config::toCapacity(expectedValue, config::CapacityUnit::BYTE),
+                 toCapacityOrThrow(
+                     expectedValue, config::CapacityUnit::BYTE),
                  config.queryMaxMemoryPerNode());
            }},
 
@@ -297,8 +298,8 @@ TEST_F(PrestoToVeloxQueryConfigTest, sessionPropertiesOverrideSystemConfigs) {
              // handle the difference.
              uint64_t expectedBytes;
              try {
-               expectedBytes =
-                   toCapacity(expectedValue, config::CapacityUnit::BYTE);
+               expectedBytes = toCapacityOrThrow(
+                   expectedValue, config::CapacityUnit::BYTE);
              } catch (const VeloxUserError&) {
                expectedBytes = std::stoull(expectedValue);
              }
@@ -319,8 +320,8 @@ TEST_F(PrestoToVeloxQueryConfigTest, sessionPropertiesOverrideSystemConfigs) {
              // handle the difference.
              uint64_t expectedBytes;
              try {
-               expectedBytes =
-                   toCapacity(expectedValue, config::CapacityUnit::BYTE);
+               expectedBytes = toCapacityOrThrow(
+                   expectedValue, config::CapacityUnit::BYTE);
              } catch (const VeloxUserError& /* unused */) {
                expectedBytes = std::stoull(expectedValue);
              }
@@ -339,8 +340,8 @@ TEST_F(PrestoToVeloxQueryConfigTest, sessionPropertiesOverrideSystemConfigs) {
               const std::string& expectedValue) {
              uint64_t expectedBytes;
              try {
-               expectedBytes =
-                   toCapacity(expectedValue, config::CapacityUnit::BYTE);
+               expectedBytes = toCapacityOrThrow(
+                   expectedValue, config::CapacityUnit::BYTE);
              } catch (const VeloxUserError& /* unused */) {
                expectedBytes = std::stoull(expectedValue);
              }
@@ -358,8 +359,8 @@ TEST_F(PrestoToVeloxQueryConfigTest, sessionPropertiesOverrideSystemConfigs) {
               const std::string& expectedValue) {
              uint64_t expectedBytes;
              try {
-               expectedBytes =
-                   toCapacity(expectedValue, config::CapacityUnit::BYTE);
+               expectedBytes = toCapacityOrThrow(
+                   expectedValue, config::CapacityUnit::BYTE);
              } catch (const VeloxUserError& /* unused */) {
                expectedBytes = std::stoull(expectedValue);
              }
