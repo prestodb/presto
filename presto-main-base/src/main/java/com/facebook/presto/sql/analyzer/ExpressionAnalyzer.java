@@ -1130,6 +1130,14 @@ public class ExpressionAnalyzer
                 }
             }
 
+            QualifiedObjectName resolvedName = functionMetadata.getName();
+
+            // x AT TIME ZONE zone is analyzed by visitAtTimeZone, so only calls written as at_timezone(...) reach here.
+            if ("at_timezone".equals(resolvedName.getObjectName()) && isBuiltInFunction(resolvedName)) {
+                String warningMessage = createWarningMessage(node, "at_timezone is an internal function and accepts arguments that AT TIME ZONE rejects. Use x AT TIME ZONE zone instead.");
+                warningCollector.add(new PrestoWarning(SEMANTIC_WARNING, warningMessage));
+            }
+
             Map<Identifier, ResolvedSubfield> resolvedLambdaArguments = getResolvedLambdaArguments(node, context, expressionTypes);
 
             for (int i = 0; i < node.getArguments().size(); i++) {
@@ -1180,6 +1188,12 @@ public class ExpressionAnalyzer
             else {
                 return format("%s Expression:%s", message, node);
             }
+        }
+
+        // A built-in function is the one an unqualified call to its name resolves to, in the default function namespace.
+        private boolean isBuiltInFunction(QualifiedObjectName name)
+        {
+            return name.equals(functionAndTypeResolver.qualifyObjectName(QualifiedName.of(name.getObjectName())));
         }
 
         private boolean isKeyOnlyMembershipFilter(LambdaExpression lambda)
