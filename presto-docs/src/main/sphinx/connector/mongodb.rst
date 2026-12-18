@@ -6,7 +6,7 @@ This connector allows the use of MongoDB collections as tables in Presto.
 
 .. note::
 
-    This connector uses MongoDB Java Sync Driver version 5.12.0. For the MongoDB
+    This connector uses MongoDB Java Sync Driver version 5.16.0. For the MongoDB
     server versions supported by that driver, see the driver compatibility matrix
     in the MongoDB documentation:
 
