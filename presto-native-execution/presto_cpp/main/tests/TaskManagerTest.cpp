@@ -2155,6 +2155,177 @@ TEST_P(TaskManagerTest, buildSpillDirectoryFailure) {
   }
 }
 
+class RecordingSpillFileSystem : public filesystems::FileSystem {
+ public:
+  struct MkdirCall {
+    std::string path;
+    filesystems::DirectoryOptions options;
+  };
+
+  RecordingSpillFileSystem() : filesystems::FileSystem(nullptr) {}
+
+  std::string name() const override {
+    return "RecordingSpillFileSystem";
+  }
+
+  std::unique_ptr<ReadFile> openFileForRead(
+      std::string_view /*path*/,
+      const filesystems::FileOptions& /*options*/) override {
+    VELOX_NYI();
+  }
+
+  std::unique_ptr<WriteFile> openFileForWrite(
+      std::string_view /*path*/,
+      const filesystems::FileOptions& /*options*/) override {
+    VELOX_NYI();
+  }
+
+  void remove(std::string_view /*path*/) override {
+    VELOX_NYI();
+  }
+
+  void rename(
+      std::string_view /*oldPath*/,
+      std::string_view /*newPath*/,
+      bool /*overwrite*/) override {
+    VELOX_NYI();
+  }
+
+  bool exists(std::string_view /*path*/) override {
+    return false;
+  }
+
+  std::vector<std::string> list(std::string_view /*path*/) override {
+    return {};
+  }
+
+  void mkdir(
+      std::string_view path,
+      const filesystems::DirectoryOptions& options) override {
+    mkdirCalls_.wlock()->push_back(MkdirCall{std::string(path), options});
+  }
+
+  void rmdir(std::string_view /*path*/) override {}
+
+  std::vector<MkdirCall> mkdirCalls() const {
+    return mkdirCalls_.copy();
+  }
+
+  void clearMkdirCalls() {
+    mkdirCalls_.wlock()->clear();
+  }
+
+ private:
+  folly::Synchronized<std::vector<MkdirCall>> mkdirCalls_;
+};
+
+std::shared_ptr<RecordingSpillFileSystem> getRecordingSpillFileSystem() {
+  static auto recordingFs = []() {
+    auto instance = std::make_shared<RecordingSpillFileSystem>();
+    filesystems::registerFileSystem(
+        [](std::string_view filePath) {
+          return filePath.starts_with("spill-test-fs://");
+        },
+        [instance](
+            std::shared_ptr<const config::ConfigBase>, std::string_view) {
+          return instance;
+        });
+    return instance;
+  }();
+  return recordingFs;
+}
+
+TEST_P(TaskManagerTest, spillDirectoryCreateConfig) {
+  taskManager_->setOldTaskCleanUpMs(0);
+  auto spillDir = setupSpillPath();
+  auto recordingFs = getRecordingSpillFileSystem();
+  constexpr std::string_view kBaseSpillDir{"spill-test-fs:///base"};
+  taskManager_->setBaseSpillDirectory(std::string(kBaseSpillDir));
+
+  const auto prevConfig =
+      SystemConfig::instance()->spillerDirectoryCreateConfig();
+  const auto restoreConfig = folly::makeGuard([&]() {
+    SystemConfig::instance()->setValue(
+        std::string(SystemConfig::kSpillerDirectoryCreateConfig), prevConfig);
+  });
+
+  const std::vector<RowVectorPtr> batches = makeVectors(1, 100);
+  const auto planFragment =
+      exec::test::PlanBuilder()
+          .values(batches)
+          .singleAggregation({"c0"}, {"count(c1)"}, {})
+          .partitionedOutputArbitrary(
+              {"c0", "a0"}, core::ShuffleOptions{.serdeKind = GetParam()})
+          .planFragment();
+  std::map<std::string, std::string> queryConfigs;
+  setAggregationSpillConfig(queryConfigs);
+
+  const std::string configKey =
+      filesystems::DirectoryOptions::kMakeDirectoryConfig.toString();
+
+  for (const std::string& dirCreateConfig :
+       {std::string("directory_ttl_ms=259200000"), std::string("")}) {
+    SCOPED_TRACE(fmt::format("dirCreateConfig: '{}'", dirCreateConfig));
+    recordingFs->clearMkdirCalls();
+    SystemConfig::instance()->setValue(
+        std::string(SystemConfig::kSpillerDirectoryCreateConfig),
+        dirCreateConfig);
+
+    const std::string queryId = dirCreateConfig.empty()
+        ? "20261217_000000_00002_abcde"
+        : "20261217_000000_00001_abcde";
+    const protocol::TaskId taskId = fmt::format("{}.0.0.0.0", queryId);
+    protocol::TaskUpdateRequest updateRequest;
+    updateRequest.session.systemProperties = queryConfigs;
+
+    createOrUpdateTask(taskId, updateRequest, planFragment);
+    const auto cleanupTask = folly::makeGuard([&]() {
+      taskManager_->deleteTask(taskId, true, true, /*shouldDropTask=*/false);
+      waitForAllOldTasksToBeCleaned(taskManager_.get(), 3'000'000);
+      velox::exec::test::TaskMonitor::waitForAllTasksDeleted(3'000'000);
+    });
+
+    std::string createdSpillDir;
+    {
+      auto taskMap = taskManager_->tasks();
+      ASSERT_EQ(taskMap.count(taskId), 1);
+      auto* veloxTask = taskMap.at(taskId)->task.get();
+      ASSERT_NE(veloxTask, nullptr);
+      createdSpillDir = veloxTask->getOrCreateSpillDirectory();
+    }
+
+    const auto [expectedSpillDir, expectedDateDir] =
+        TaskManager::buildTaskSpillDirectoryPath(
+            std::string(kBaseSpillDir),
+            NodeConfig::instance()->nodeInternalAddress(),
+            NodeConfig::instance()->nodeId(),
+            queryId,
+            taskId,
+            SystemConfig::instance()->includeNodeInSpillPath());
+    EXPECT_EQ(createdSpillDir, expectedSpillDir);
+
+    const auto calls = recordingFs->mkdirCalls();
+    ASSERT_EQ(calls.size(), 2);
+
+    // Date directory is shared across tasks and must not receive directory
+    // create config (e.g., TTL).
+    EXPECT_EQ(calls[0].path, expectedDateDir);
+    EXPECT_FALSE(calls[0].options.failIfExists);
+    EXPECT_EQ(calls[0].options.values.count(configKey), 0);
+
+    // Per-task spill directory receives directory create config when set.
+    EXPECT_EQ(calls[1].path, expectedSpillDir);
+    EXPECT_FALSE(calls[1].options.failIfExists);
+    if (dirCreateConfig.empty()) {
+      EXPECT_EQ(calls[1].options.values.count(configKey), 0);
+    } else {
+      ASSERT_EQ(calls[1].options.values.count(configKey), 1);
+      EXPECT_EQ(calls[1].options.values.at(configKey), dirCreateConfig);
+    }
+  }
+  ASSERT_TRUE(taskManager_->tasks().empty());
+}
+
 TEST_P(TaskManagerTest, summarize) {
   const auto tableDir = exec::test::TempDirectoryPath::create();
   auto filePaths = makeFilePaths(tableDir, 5);

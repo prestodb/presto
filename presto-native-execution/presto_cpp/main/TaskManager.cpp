@@ -87,22 +87,24 @@ std::optional<common::SpillDiskOptions> getTaskSpillOptions(
   spillDiskOpts.spillDirCreateCb = [spillDir = taskSpillDirPath,
                                     dateDir = dateSpillDirPath]() {
     auto fs = filesystems::getFileSystem(dateDir, nullptr);
-    // First create the top level directory (date string of the query) with
-    // TTL or other configs if set.
-    filesystems::DirectoryOptions options;
-    // Do not fail if the directory already exist because another process
-    // may have already created the dateStrDir.
-    options.failIfExists = false;
+    // Create the shared top-level date directory without directory create
+    // config (e.g., TTL) so concurrent tasks do not contend on its metadata.
+    // Do not fail if it already exists because another task or process may
+    // have already created it.
+    filesystems::DirectoryOptions dateDirOptions;
+    dateDirOptions.failIfExists = false;
+    fs->mkdir(dateDir, dateDirOptions);
+
+    // Create the per-task spill directory with directory create config if set.
+    filesystems::DirectoryOptions spillDirOptions;
+    spillDirOptions.failIfExists = false;
     auto config = SystemConfig::instance()->spillerDirectoryCreateConfig();
     if (!config.empty()) {
-      options.values.emplace(
+      spillDirOptions.values.emplace(
           filesystems::DirectoryOptions::kMakeDirectoryConfig.toString(),
           config);
     }
-    fs->mkdir(dateDir, options);
-    // After the parent directory is created,
-    // then create the spill directory for the actual task.
-    fs->mkdir(spillDir);
+    fs->mkdir(spillDir, spillDirOptions);
     return spillDir;
   };
   return spillDiskOpts;
