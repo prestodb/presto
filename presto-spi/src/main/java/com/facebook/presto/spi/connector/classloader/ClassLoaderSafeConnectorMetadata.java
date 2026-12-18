@@ -58,6 +58,7 @@ import com.facebook.presto.spi.security.PrestoPrincipal;
 import com.facebook.presto.spi.security.Privilege;
 import com.facebook.presto.spi.security.RoleGrant;
 import com.facebook.presto.spi.statistics.ComputedStatistics;
+import com.facebook.presto.spi.statistics.PartitionColumnBounds;
 import com.facebook.presto.spi.statistics.TableStatistics;
 import com.facebook.presto.spi.statistics.TableStatisticsMetadata;
 import io.airlift.slice.Slice;
@@ -337,6 +338,20 @@ public class ClassLoaderSafeConnectorMetadata
     {
         try (ThreadContextClassLoader ignored = new ThreadContextClassLoader(classLoader)) {
             return delegate.getTableStatistics(session, tableHandle, tableLayoutHandle, columnHandles, constraint);
+        }
+    }
+
+    @Override
+    public Optional<Map<ColumnHandle, PartitionColumnBounds>> getPartitionColumnBounds(
+            ConnectorSession session,
+            ConnectorTableHandle tableHandle,
+            Optional<ConnectorTableLayoutHandle> tableLayoutHandle,
+            List<ColumnHandle> columnHandles,
+            Constraint<ColumnHandle> constraint,
+            boolean requireNonEmpty)
+    {
+        try (ThreadContextClassLoader ignored = new ThreadContextClassLoader(classLoader)) {
+            return delegate.getPartitionColumnBounds(session, tableHandle, tableLayoutHandle, columnHandles, constraint, requireNonEmpty);
         }
     }
 

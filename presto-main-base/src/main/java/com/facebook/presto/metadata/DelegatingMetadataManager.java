@@ -50,6 +50,7 @@ import com.facebook.presto.spi.security.PrestoPrincipal;
 import com.facebook.presto.spi.security.Privilege;
 import com.facebook.presto.spi.security.RoleGrant;
 import com.facebook.presto.spi.statistics.ComputedStatistics;
+import com.facebook.presto.spi.statistics.PartitionColumnBounds;
 import com.facebook.presto.spi.statistics.TableStatistics;
 import com.facebook.presto.spi.statistics.TableStatisticsMetadata;
 import com.google.common.util.concurrent.ListenableFuture;
@@ -188,6 +189,17 @@ public abstract class DelegatingMetadataManager
     public TableStatistics getTableStatistics(Session session, TableHandle tableHandle, List<ColumnHandle> columnHandles, Constraint<ColumnHandle> constraint)
     {
         return delegate.getTableStatistics(session, tableHandle, columnHandles, constraint);
+    }
+
+    @Override
+    public Optional<Map<ColumnHandle, PartitionColumnBounds>> getPartitionColumnBounds(
+            Session session,
+            TableHandle tableHandle,
+            List<ColumnHandle> columnHandles,
+            Constraint<ColumnHandle> constraint,
+            boolean requireNonEmpty)
+    {
+        return delegate.getPartitionColumnBounds(session, tableHandle, columnHandles, constraint, requireNonEmpty);
     }
 
     @Override
