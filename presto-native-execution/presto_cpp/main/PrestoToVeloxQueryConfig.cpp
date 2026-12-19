@@ -242,16 +242,16 @@ void updateFromSystemConfigs(
        .veloxConfig = velox::core::QueryConfig::kMaxExchangeBufferSize,
        .toVeloxPropertyValueConverter =
            [](const auto& value) {
-             return folly::to<std::string>(toCapacityOrThrow(
-                 value, velox::config::CapacityUnit::BYTE));
+             return folly::to<std::string>(
+                 toCapacityOrThrow(value, velox::config::CapacityUnit::BYTE));
            }},
 
       {.prestoSystemConfig = std::string(SystemConfig::kSinkMaxBufferSize),
        .veloxConfig = velox::core::QueryConfig::kMaxOutputBufferSize,
        .toVeloxPropertyValueConverter =
            [](const auto& value) {
-             return folly::to<std::string>(toCapacityOrThrow(
-                 value, velox::config::CapacityUnit::BYTE));
+             return folly::to<std::string>(
+                 toCapacityOrThrow(value, velox::config::CapacityUnit::BYTE));
            }},
 
       {.prestoSystemConfig =
@@ -259,8 +259,8 @@ void updateFromSystemConfigs(
        .veloxConfig = velox::core::QueryConfig::kMaxPartitionedOutputBufferSize,
        .toVeloxPropertyValueConverter =
            [](const auto& value) {
-             return folly::to<std::string>(toCapacityOrThrow(
-                 value, velox::config::CapacityUnit::BYTE));
+             return folly::to<std::string>(
+                 toCapacityOrThrow(value, velox::config::CapacityUnit::BYTE));
            }},
 
       {.prestoSystemConfig =
@@ -268,8 +268,8 @@ void updateFromSystemConfigs(
        .veloxConfig = velox::core::QueryConfig::kMaxPartialAggregationMemory,
        .toVeloxPropertyValueConverter =
            [](const auto& value) {
-             return folly::to<std::string>(toCapacityOrThrow(
-                 value, velox::config::CapacityUnit::BYTE));
+             return folly::to<std::string>(
+                 toCapacityOrThrow(value, velox::config::CapacityUnit::BYTE));
            }},
 
       {.prestoSystemConfig =

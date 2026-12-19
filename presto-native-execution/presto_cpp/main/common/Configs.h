@@ -165,8 +165,7 @@ inline uint64_t toCapacityOrThrow(
     const std::string& from,
     velox::config::CapacityUnit to) {
   auto result = velox::config::tryToCapacity(from, to);
-  VELOX_USER_CHECK(
-      result.hasValue(), "{}: {}", result.error().message(), from);
+  VELOX_USER_CHECK(result.hasValue(), "{}: {}", result.error().message(), from);
   return result.value();
 }
 
