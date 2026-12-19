@@ -158,6 +158,17 @@ class ConfigBase {
       registeredProps_;
 };
 
+/// Parses a capacity string (e.g. "64MB") into the given unit, throwing a
+/// user error on malformed input. Replaces velox::config::toCapacity, which
+/// moved behind VELOX_ENABLE_BACKWARD_COMPATIBILITY in velox 8b95d8ef6020.
+inline uint64_t toCapacityOrThrow(
+    const std::string& from,
+    velox::config::CapacityUnit to) {
+  auto result = velox::config::tryToCapacity(from, to);
+  VELOX_USER_CHECK(result.hasValue(), "{}: {}", result.error().message(), from);
+  return result.value();
+}
+
 /// Provides access to system properties defined in config.properties file.
 class SystemConfig : public ConfigBase {
  public:

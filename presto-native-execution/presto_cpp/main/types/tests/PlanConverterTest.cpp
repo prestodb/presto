@@ -545,7 +545,7 @@ TEST_F(PlanConverterTest, indexSource) {
   auto* tableHandle = dynamic_cast<const connector::hive::HiveTableHandle*>(
       tableScan->tableHandle().get());
   ASSERT_NE(tableHandle, nullptr);
-  ASSERT_EQ(tableHandle->tableName(), "tpch.nation");
+  ASSERT_EQ(tableHandle->name(), "tpch.nation");
 }
 
 TEST_F(PlanConverterTest, batchPlanConversion) {
