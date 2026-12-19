@@ -33,6 +33,7 @@
 #include "presto_cpp/main/SignalHandler.h"
 #include "presto_cpp/main/TaskResource.h"
 #include "presto_cpp/main/common/ConfigReader.h"
+#include "presto_cpp/main/common/Configs.h"
 #include "presto_cpp/main/common/Counters.h"
 #include "presto_cpp/main/common/LegacyHiveConfigKeys.h"
 #include "presto_cpp/main/common/Utils.h"
@@ -1228,7 +1229,7 @@ void PrestoServer::initializeVeloxMemory() {
         memoryGb,
         "Query memory capacity must not be larger than system memory capacity");
     options.arbitratorCapacity = queryMemoryGb << 30;
-    const uint64_t sharedArbitratorReservedMemoryGb = velox::config::toCapacity(
+    const uint64_t sharedArbitratorReservedMemoryGb = toCapacityOrThrow(
         systemConfig->sharedArbitratorReservedCapacity(),
         velox::config::CapacityUnit::GIGABYTE);
     VELOX_USER_CHECK_LE(

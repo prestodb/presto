@@ -702,8 +702,8 @@ void serializedSizeSwitchBatch(
     }
 
     auto nonNulls = nonNullsHolder.get(numRows);
-    const auto numNonNull =
-        velox::simd::indicesOfSetBits(nulls, 0, numRows, nonNulls);
+    const auto numNonNull = velox::simd::indicesOfSetBits(
+        nulls, 0, numRows, nonNullsHolder.paddedData());
     if (numNonNull == 0) {
       return;
     }
