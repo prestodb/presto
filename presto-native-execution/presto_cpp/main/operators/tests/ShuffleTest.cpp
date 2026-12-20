@@ -185,8 +185,9 @@ std::string localShuffleReadInfo(
 
 // Summarizes a row as its size and repeated character, e.g. "100000 x 'a'".
 // Rows in some tests are ~1MB, and gmock prints elements on failure, so
-// those tests match on summaries to keep failure messages short. A row that is
-// not one repeated character never matches a summary of a row that is.
+// those tests match on summaries to keep failure messages short. Since their
+// expected rows are a single repeated character, matching summaries is
+// equivalent to matching the rows.
 std::string summarizeRow(std::string_view row) {
   if (row.empty()) {
     return "empty";
