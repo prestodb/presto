@@ -1062,7 +1062,7 @@ uint64_t SystemConfig::httpMaxAllocateBytes() const {
 }
 
 uint64_t SystemConfig::queryMaxMemoryPerNode() const {
-  return velox::config::toCapacity(
+  return toCapacityOrThrow(
       optionalProperty(kQueryMaxMemoryPerNode).value(),
       velox::config::CapacityUnit::BYTE);
 }
@@ -1165,7 +1165,7 @@ bool SystemConfig::exchangeImmediateBufferTransfer() const {
 }
 
 uint64_t SystemConfig::exchangeMaxBufferSize() const {
-  return velox::config::toCapacity(
+  return toCapacityOrThrow(
       optionalProperty(kExchangeMaxBufferSize).value(),
       velox::config::CapacityUnit::BYTE);
 }
