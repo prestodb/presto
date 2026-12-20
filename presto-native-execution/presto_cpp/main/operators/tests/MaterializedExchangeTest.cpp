@@ -744,6 +744,57 @@ TEST_F(MaterializedExchangeTest, zeroColumnOutput) {
   cleanupDirectory(tempDir_->getPath());
 }
 
+// Removing a buffer whose last reference is held by the registry destroys it
+// without deadlocking on the registry lock.
+TEST_F(MaterializedExchangeTest, removeBufferReleasesLastReference) {
+  const auto taskId = makeTaskId("registry", 0);
+  auto buffer = std::make_shared<MaterializedOutputBuffer>(
+      1,
+      localShuffleWriteInfo(tempDir_->getPath(), 1),
+      ShuffleInterfaceFactory::factory(shuffleName_),
+      taskId,
+      rootPool_.get());
+  buffer->noMoreData();
+  const std::weak_ptr<MaterializedOutputBuffer> weakBuffer = buffer;
+  MaterializedOutputBuffer::registerBuffer(taskId, std::move(buffer));
+
+  MaterializedOutputBuffer::removeBuffer(taskId);
+  EXPECT_TRUE(weakBuffer.expired());
+  EXPECT_EQ(MaterializedOutputBuffer::getBuffer(taskId), nullptr);
+  cleanupDirectory(tempDir_->getPath());
+}
+
+// Destroying a buffer that was already removed from the registry does not
+// remove a newer buffer registered under the same task ID.
+TEST_F(MaterializedExchangeTest, destroyedBufferKeepsNewerRegistration) {
+  const auto taskId = makeTaskId("registry", 0);
+  // Each buffer names its memory pool after the task ID it is constructed
+  // with, so the two live buffers use different IDs to avoid a pool name
+  // collision. Both are registered under 'taskId'.
+  const auto makeBuffer = [&](const std::string& bufferTaskId) {
+    return std::make_shared<MaterializedOutputBuffer>(
+        1,
+        localShuffleWriteInfo(tempDir_->getPath(), 1),
+        ShuffleInterfaceFactory::factory(shuffleName_),
+        bufferTaskId,
+        rootPool_.get());
+  };
+
+  auto oldBuffer = makeBuffer(taskId);
+  oldBuffer->noMoreData();
+  MaterializedOutputBuffer::registerBuffer(taskId, oldBuffer);
+  MaterializedOutputBuffer::removeBuffer(taskId);
+
+  auto newBuffer = makeBuffer(makeTaskId("registry", 1));
+  MaterializedOutputBuffer::registerBuffer(taskId, newBuffer);
+  oldBuffer.reset();
+  EXPECT_EQ(MaterializedOutputBuffer::getBuffer(taskId), newBuffer);
+
+  newBuffer->noMoreData();
+  MaterializedOutputBuffer::removeBuffer(taskId);
+  cleanupDirectory(tempDir_->getPath());
+}
+
 // Verify that buffered RowGroups are tracked through the pool. With a
 // constrained pool, enqueuing too much data without draining should fail.
 TEST_F(MaterializedExchangeTest, bufferMemoryTracking) {

@@ -60,7 +60,16 @@ std::shared_ptr<MaterializedOutputBuffer> MaterializedOutputBuffer::getBuffer(
 }
 
 void MaterializedOutputBuffer::removeBuffer(const std::string& taskId) {
-  buffers_.withWLock([&](auto& buffers) { buffers.erase(taskId); });
+  // The registry may hold the last reference. Move it out so the buffer is
+  // destroyed after the registry lock is released.
+  std::shared_ptr<MaterializedOutputBuffer> removed;
+  buffers_.withWLock([&](auto& buffers) {
+    auto it = buffers.find(taskId);
+    if (it != buffers.end()) {
+      removed = std::move(it->second);
+      buffers.erase(it);
+    }
+  });
 }
 
 std::string MaterializedOutputBuffer::stateName(State state) {
@@ -276,10 +285,10 @@ MaterializedOutputBuffer::MaterializedOutputBuffer(
 }
 
 MaterializedOutputBuffer::~MaterializedOutputBuffer() {
-  removeBuffer(taskId_);
   if (state_ != State::kClosed && state_ != State::kAborted) {
-    LOG(WARNING) << "MaterializedOutputBuffer destroyed without calling "
-                 << "noMoreData() or abort(). Aborting writer.";
+    LOG(WARNING) << "MaterializedOutputBuffer for task " << taskId_
+                 << " destroyed without calling noMoreData() or abort(). "
+                 << "Aborting writer.";
     try {
       abort();
     } catch (...) {

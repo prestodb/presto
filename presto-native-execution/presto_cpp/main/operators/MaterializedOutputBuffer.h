@@ -150,7 +150,8 @@ class MaterializedOutputBuffer {
   static std::shared_ptr<MaterializedOutputBuffer> getBuffer(
       const std::string& taskId);
 
-  /// Remove a buffer from the registry. Called during task cleanup.
+  /// Remove a buffer from the registry. If the registry held the last
+  /// reference, the buffer is destroyed after the registry lock is released.
   static void removeBuffer(const std::string& taskId);
 
   /// Creates its own leaf pool under 'parentPool' and the writer from
