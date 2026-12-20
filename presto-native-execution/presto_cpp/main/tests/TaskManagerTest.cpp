@@ -434,22 +434,26 @@ class TaskManagerTest : public exec::test::OperatorTestBase,
     constexpr auto kMaxWait = std::chrono::seconds(10);
     const auto deadline = std::chrono::steady_clock::now() + kMaxWait;
     for (;;) {
-      std::vector<std::string> runningTaskIds;
+      std::vector<std::pair<std::string, std::shared_ptr<exec::Task>>>
+          runningTasks;
       for (const auto& [taskId, prestoTask] : taskManager_->tasks()) {
         if (prestoTask->task != nullptr && prestoTask->task->isRunning()) {
-          runningTaskIds.push_back(taskId);
+          runningTasks.emplace_back(taskId, prestoTask->task);
         }
       }
-      if (runningTaskIds.empty()) {
+      if (runningTasks.empty()) {
         return;
       }
       if (std::chrono::steady_clock::now() >= deadline) {
+        std::vector<std::string> runningTaskIds;
+        for (const auto& [taskId, task] : runningTasks) {
+          runningTaskIds.push_back(taskId);
+        }
         ADD_FAILURE() << "Tasks still running after " << kMaxWait.count()
                       << "s: " << folly::join(", ", runningTaskIds);
-        // Abort them and wait for their drivers to finish, so they release
-        // their output buffers and TearDown() can destroy them.
-        for (const auto& taskId : runningTaskIds) {
-          const auto task = taskManager_->tasks().at(taskId)->task;
+        // Abort them, which removes them from the output buffer manager, and
+        // wait for any drivers still running to close.
+        for (const auto& [taskId, task] : runningTasks) {
           taskManager_->deleteTask(
               taskId,
               /*abort=*/true,
@@ -1442,6 +1446,7 @@ TEST_P(TaskManagerTest, distributedSort) {
   const std::string finalTaskId = taskIdGenerator.makeTaskId(0, 0);
   createOrUpdateTask(finalTaskId, updateRequest, finalSortPlan);
   assertResults(finalTaskId, rowType_, "SELECT * FROM tmp ORDER BY c0");
+  waitForAllTasksToFinish();
 
   auto infoRequestState = http::CallbackRequestHandlerState::create();
   auto statusRequestState = http::CallbackRequestHandlerState::create();
@@ -1470,7 +1475,6 @@ TEST_P(TaskManagerTest, distributedSort) {
   ASSERT_EQ(
       finalPrestoTaskStats.peakTotalMemoryInBytes,
       finalPrestoTaskStats.peakUserMemoryInBytes);
-  waitForAllTasksToFinish();
 }
 
 TEST_P(TaskManagerTest, outOfQueryUserMemory) {
