@@ -11,6 +11,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -180,6 +181,36 @@ std::string localShuffleReadInfo(
       .partitionIds = {fmt::format("shuffle_0_0_{}", partition)},
       .sortedShuffle = sortedShuffle}
       .serialize();
+}
+
+// Describes each row by its size and a short prefix. Rows in some tests are
+// ~1MB; printing them verbatim on failure produces multi-MB log lines that take
+// the GitHub Actions runner hours to process.
+std::string describeRows(const std::vector<std::string>& rows) {
+  std::string result = "[";
+  for (size_t i = 0; i < rows.size(); ++i) {
+    result += fmt::format(
+        "{}{} bytes '{}'",
+        i == 0 ? "" : ", ",
+        rows[i].size(),
+        rows[i].substr(0, 8));
+  }
+  return result + "]";
+}
+
+// Verifies rows read back from a local shuffle. Non-sorted shuffle does not
+// order rows across shuffle files (LocalShuffleReader reads files in
+// directory-listing order), so compare those as multisets.
+void assertShuffleRows(
+    std::vector<std::string> actual,
+    std::vector<std::string> expected,
+    bool sortedShuffle) {
+  if (!sortedShuffle) {
+    std::sort(actual.begin(), actual.end());
+    std::sort(expected.begin(), expected.end());
+  }
+  EXPECT_TRUE(actual == expected) << "Actual: " << describeRows(actual)
+                                  << "\nExpected: " << describeRows(expected);
 }
 
 } // namespace
@@ -944,7 +975,7 @@ TEST_F(ShuffleTest, laterRowLargerThanTheBuffer) {
           }
         }
       }
-      EXPECT_THAT(rows, ElementsAre(first, second));
+      assertShuffleRows(rows, {first, second}, sortedShuffle);
       reader->noMoreData(true);
     }
   }
@@ -1000,7 +1031,7 @@ TEST_F(ShuffleTest, emptyRowData) {
             }
           }
         }
-        EXPECT_THAT(rows, ElementsAreArray(values));
+        assertShuffleRows(rows, values, sortedShuffle);
         reader->noMoreData(true);
       }
     }
