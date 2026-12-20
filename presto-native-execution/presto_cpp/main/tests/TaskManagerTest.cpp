@@ -987,9 +987,25 @@ TEST_P(TaskManagerTest, abandonedTaskIgnoresSystemClockSteps) {
           *prestoTask->task.get(), TaskState::kCanceled, 3'000'000));
 }
 
-// A new TaskManager takes the old-task cleanup interval from SystemConfig
-// (old-task-cleanup-ms, 60s by default), so cleanOldTasks() leaves a task
-// with a recent coordinator heartbeat running.
+// TaskManager reads the old-task cleanup interval from SystemConfig and
+// rejects a negative value.
+TEST_P(TaskManagerTest, oldTaskCleanUpReadFromSystemConfig) {
+  auto* config = SystemConfig::instance();
+  const auto previousValue =
+      config->setValue(std::string(SystemConfig::kOldTaskCleanUpMs), "-1");
+  SCOPE_EXIT {
+    config->setValue(
+        std::string(SystemConfig::kOldTaskCleanUpMs), previousValue.value());
+  };
+  VELOX_ASSERT_THROW(
+      std::make_unique<TaskManager>(
+          driverExecutor_.get(), httpSrvCpuExecutor_.get(), nullptr),
+      "old-task-cleanup-ms must not be negative");
+}
+
+// A new TaskManager uses the default old-task cleanup interval from
+// SystemConfig without setOldTaskCleanUpMs(), so cleanOldTasks() leaves a
+// task with a recent coordinator heartbeat running.
 TEST_P(TaskManagerTest, oldTaskCleanUpDefaultsToSystemConfig) {
   const auto tableDir = exec::test::TempDirectoryPath::create();
   const auto filePaths = makeFilePaths(tableDir, 1);
