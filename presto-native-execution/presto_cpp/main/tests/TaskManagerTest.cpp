@@ -987,6 +987,45 @@ TEST_P(TaskManagerTest, abandonedTaskIgnoresSystemClockSteps) {
           *prestoTask->task.get(), TaskState::kCanceled, 3'000'000));
 }
 
+// A new TaskManager takes the old-task cleanup interval from SystemConfig
+// (old-task-cleanup-ms, 60s by default), so cleanOldTasks() leaves a task
+// with a recent coordinator heartbeat running.
+TEST_P(TaskManagerTest, oldTaskCleanUpDefaultsToSystemConfig) {
+  const auto tableDir = exec::test::TempDirectoryPath::create();
+  const auto filePaths = makeFilePaths(tableDir, 1);
+  const auto vectors = makeVectors(filePaths.size(), 100);
+  writeToFile(filePaths[0], vectors[0]);
+
+  const auto planFragment =
+      exec::test::PlanBuilder()
+          .tableScan(rowType_)
+          .partitionedOutput(
+              {},
+              1,
+              {"c0", "c1"},
+              core::ShuffleOptions{.serdeKind = GetParam()})
+          .planFragment();
+
+  // Without 'no more splits' the task keeps running.
+  long splitSequenceId{0};
+  protocol::TaskUpdateRequest updateRequest;
+  updateRequest.sources.push_back(
+      makeSource("0", filePaths, false, splitSequenceId));
+  const protocol::TaskId taskId = "scan.0.0.1.0";
+  createOrUpdateTask(taskId, updateRequest, planFragment);
+  const auto prestoTask = taskManager_->tasks().at(taskId);
+  ASSERT_TRUE(prestoTask->task->isRunning());
+
+  taskManager_->cleanOldTasks();
+  ASSERT_TRUE(prestoTask->task->isRunning());
+
+  taskManager_->setOldTaskCleanUpMs(0);
+  taskManager_->cleanOldTasks();
+  ASSERT_TRUE(
+      velox::exec::test::TaskMonitor::waitForStateChange(
+          *prestoTask->task.get(), TaskState::kCanceled, 3'000'000));
+}
+
 // Verifies that a system clock step during execution does not change the
 // elapsed time reported for a finished task. ScopedTestTime moves only the
 // system clock (EpochTime) while the steady clock keeps running.
@@ -2264,6 +2303,7 @@ class NoOpShuffleFactory : public operators::ShuffleInterfaceFactory {
 } // namespace
 
 TEST_P(TaskManagerTest, duplicateCreateTaskWithMaterializedOutput) {
+  taskManager_->setOldTaskCleanUpMs(0);
   const int32_t numPartitions = 2;
   operators::ShuffleInterfaceFactory::registerFactory(
       std::string(NoOpShuffleFactory::kName),
