@@ -285,6 +285,9 @@ MaterializedOutputBuffer::MaterializedOutputBuffer(
 }
 
 MaterializedOutputBuffer::~MaterializedOutputBuffer() {
+  // Do not access the registry here. A buffer is destroyed only after the
+  // registry has dropped it, including while the static registry itself is
+  // being destroyed at process exit.
   if (state_ != State::kClosed && state_ != State::kAborted) {
     LOG(WARNING) << "MaterializedOutputBuffer for task " << taskId_
                  << " destroyed without calling noMoreData() or abort(). "
@@ -292,7 +295,9 @@ MaterializedOutputBuffer::~MaterializedOutputBuffer() {
     try {
       abort();
     } catch (...) {
-      LOG(ERROR) << "MaterializedOutputBuffer abort failed in destructor";
+      LOG(ERROR) << "MaterializedOutputBuffer for task " << taskId_
+                 << " abort failed in destructor: "
+                 << folly::exceptionStr(std::current_exception());
     }
   }
   // MemoryPool teardown requires the drain-headroom reservation to be released.
