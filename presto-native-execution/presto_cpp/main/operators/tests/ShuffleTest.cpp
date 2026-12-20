@@ -11,10 +11,10 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -183,34 +183,18 @@ std::string localShuffleReadInfo(
       .serialize();
 }
 
-// Describes each row by its size and a short prefix. Rows in some tests are
-// ~1MB; printing them verbatim on failure produces multi-MB log lines that take
-// the GitHub Actions runner hours to process.
-std::string describeRows(const std::vector<std::string>& rows) {
-  std::string result = "[";
-  for (size_t i = 0; i < rows.size(); ++i) {
-    result += fmt::format(
-        "{}{} bytes '{}'",
-        i == 0 ? "" : ", ",
-        rows[i].size(),
-        rows[i].substr(0, 8));
+// Summarizes a row as its size and repeated character, e.g. "100000 x 'a'".
+// Rows in some tests are ~1MB, and gmock prints elements on failure, so
+// those tests match on summaries to keep failure messages short. A row that is
+// not one repeated character never matches a summary of a row that is.
+std::string summarizeRow(std::string_view row) {
+  if (row.empty()) {
+    return "empty";
   }
-  return result + "]";
-}
-
-// Verifies rows read back from a local shuffle. Non-sorted shuffle does not
-// order rows across shuffle files (LocalShuffleReader reads files in
-// directory-listing order), so compare those as multisets.
-void assertShuffleRows(
-    std::vector<std::string> actual,
-    std::vector<std::string> expected,
-    bool sortedShuffle) {
-  if (!sortedShuffle) {
-    std::sort(actual.begin(), actual.end());
-    std::sort(expected.begin(), expected.end());
+  if (row.find_first_not_of(row.front()) != std::string_view::npos) {
+    return fmt::format("{} bytes, mixed characters", row.size());
   }
-  EXPECT_TRUE(actual == expected) << "Actual: " << describeRows(actual)
-                                  << "\nExpected: " << describeRows(expected);
+  return fmt::format("{} x '{}'", row.size(), row.front());
 }
 
 } // namespace
@@ -971,11 +955,18 @@ TEST_F(ShuffleTest, laterRowLargerThanTheBuffer) {
         }
         for (const auto& batch : batches) {
           for (auto row : batch->rows()) {
-            rows.emplace_back(row);
+            rows.emplace_back(summarizeRow(row));
           }
         }
       }
-      assertShuffleRows(rows, {first, second}, sortedShuffle);
+      const std::vector<std::string> expectedRows{
+          summarizeRow(first), summarizeRow(second)};
+      if (sortedShuffle) {
+        EXPECT_THAT(rows, ElementsAreArray(expectedRows));
+      } else {
+        // Non-sorted shuffle does not order rows across shuffle files.
+        EXPECT_THAT(rows, UnorderedElementsAreArray(expectedRows));
+      }
       reader->noMoreData(true);
     }
   }
@@ -1031,7 +1022,12 @@ TEST_F(ShuffleTest, emptyRowData) {
             }
           }
         }
-        assertShuffleRows(rows, values, sortedShuffle);
+        if (sortedShuffle) {
+          EXPECT_THAT(rows, ElementsAreArray(values));
+        } else {
+          // Non-sorted shuffle does not order rows across shuffle files.
+          EXPECT_THAT(rows, UnorderedElementsAreArray(values));
+        }
         reader->noMoreData(true);
       }
     }

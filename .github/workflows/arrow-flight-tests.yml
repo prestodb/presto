@@ -205,7 +205,7 @@ jobs:
         if: needs.changes.outputs.codechange == 'true'
         run: |
           cd presto-native-execution/_build/release
-          ctest -j 4 -VV --output-on-failure --tests-regex ^presto_flight.*
+          ctest -j 4 --output-on-failure --tests-regex ^presto_flight.*
 
       - name: Upload artifacts
         if: needs.changes.outputs.codechange == 'true'
