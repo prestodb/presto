@@ -446,14 +446,20 @@ class TaskManagerTest : public exec::test::OperatorTestBase,
       if (std::chrono::steady_clock::now() >= deadline) {
         ADD_FAILURE() << "Tasks still running after " << kMaxWait.count()
                       << "s: " << folly::join(", ", runningTaskIds);
-        // Abort them so they release their output buffers and TearDown() can
-        // destroy them.
+        // Abort them and wait for their drivers to finish, so they release
+        // their output buffers and TearDown() can destroy them.
         for (const auto& taskId : runningTaskIds) {
+          const auto task = taskManager_->tasks().at(taskId)->task;
           taskManager_->deleteTask(
               taskId,
               /*abort=*/true,
               /*summarize=*/false,
               /*shouldDropTask=*/false);
+          // The task may have finished on its own before the abort.
+          EXPECT_TRUE(
+              velox::exec::test::TaskMonitor::waitForFinish(
+                  *task, task->state(), 3'000'000))
+              << "Drivers of task " << taskId << " did not finish";
         }
         return;
       }
