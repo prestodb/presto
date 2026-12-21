@@ -1809,17 +1809,17 @@ void fromThrift(
     std::shared_ptr<facebook::presto::protocol::ExecutionWriterTarget>& proto) {
   if (thrift.getType() == ExecutionWriterTargetUnion::Type::createHandle) {
     std::shared_ptr<facebook::presto::protocol::CreateHandle> createHandle;
-    fromThrift(thrift.get_createHandle(), createHandle);
+    fromThrift(thrift.createHandle().value(), createHandle);
     proto = createHandle;
   }
   if (thrift.getType() == ExecutionWriterTargetUnion::Type::insertHandle) {
     std::shared_ptr<facebook::presto::protocol::InsertHandle> insertHandle;
-    fromThrift(thrift.get_insertHandle(), insertHandle);
+    fromThrift(thrift.insertHandle().value(), insertHandle);
     proto = insertHandle;
   }
   if (thrift.getType() == ExecutionWriterTargetUnion::Type::deleteHandle) {
     std::shared_ptr<facebook::presto::protocol::DeleteHandle> deleteHandle;
-    fromThrift(thrift.get_deleteHandle(), deleteHandle);
+    fromThrift(thrift.deleteHandle().value(), deleteHandle);
     proto = deleteHandle;
   }
   if (thrift.getType() ==
@@ -1827,13 +1827,13 @@ void fromThrift(
     std::shared_ptr<facebook::presto::protocol::InsertHandle>
         refreshMaterializedViewHandle;
     fromThrift(
-        thrift.get_refreshMaterializedViewHandle(),
+        thrift.refreshMaterializedViewHandle().value(),
         refreshMaterializedViewHandle);
     proto = refreshMaterializedViewHandle;
   }
   if (thrift.getType() == ExecutionWriterTargetUnion::Type::updateHandle) {
     std::shared_ptr<facebook::presto::protocol::UpdateHandle> updateHandle;
-    fromThrift(thrift.get_updateHandle(), updateHandle);
+    fromThrift(thrift.updateHandle().value(), updateHandle);
     proto = updateHandle;
   }
 }

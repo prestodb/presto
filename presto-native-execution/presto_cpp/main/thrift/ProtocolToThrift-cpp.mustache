@@ -240,7 +240,7 @@ void fromThrift(
   {{#fields}}
   if (thrift.getType() == {{class_name}}::Type::{{field_name}}) {
     std::shared_ptr<facebook::presto::protocol::{{#proto_field_type}}{{proto_field_type}}{{/proto_field_type}}{{^proto_field_type}}{{field_type}}{{/proto_field_type}}> {{field_name}};
-    fromThrift(thrift.get_{{field_name}}(), {{field_name}});
+    fromThrift(thrift.{{field_name}}().value(), {{field_name}});
     proto = {{field_name}};
   }
   {{/fields}}
