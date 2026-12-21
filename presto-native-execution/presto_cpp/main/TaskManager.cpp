@@ -367,6 +367,7 @@ TaskManager::TaskManager(
           std::make_unique<QueryContextManager>(
               driverExecutor,
               spillerExecutor)),
+      oldTaskCleanUpMs_(SystemConfig::instance()->oldTaskCleanUpMs()),
       taskSyncTerminateEnabled_(
           SystemConfig::instance()->taskSyncTerminateEnabled()),
       taskSyncTerminateTimeoutMs_(
@@ -376,6 +377,11 @@ TaskManager::TaskManager(
       lastNotOverloadedTimeInSecs_(
           velox::SteadyTime::now<std::chrono::seconds>()) {
   VELOX_CHECK_NOT_NULL(bufferManager_, "invalid OutputBufferManager");
+  VELOX_CHECK_GE(
+      oldTaskCleanUpMs_,
+      0,
+      "{} must not be negative",
+      SystemConfig::kOldTaskCleanUpMs);
 }
 
 void TaskManager::setBaseUri(const std::string& baseUri) {
