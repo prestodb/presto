@@ -13,12 +13,14 @@
  */
 #include "presto_cpp/main/TaskManager.h"
 #include <folly/ScopeGuard.h>
+#include <folly/String.h>
 #include <folly/executors/ThreadedExecutor.h>
 #include <folly/stop_watch.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <chrono>
 #include <string_view>
+#include <thread>
 #include "folly/synchronization/EventCount.h"
 #include "presto_cpp/main/PrestoExchangeSource.h"
 #include "presto_cpp/main/TaskResource.h"
@@ -421,6 +423,54 @@ class TaskManagerTest : public exec::test::OperatorTestBase,
         resultOrFailure.results);
   }
 
+  /// Waits until no task in the task manager is running. In multi-stage
+  /// tests, a producer task finishes only after its consumer deletes the
+  /// producer's results over HTTP, which the consumer does asynchronously after
+  /// it receives the end marker. Waiting for that before the test returns keeps
+  /// TearDown() from stopping the HTTP server while those requests are in
+  /// flight, which would leave the producer running and fail the leaked-task
+  /// checks in OperatorTestBase.
+  void waitForAllTasksToFinish() {
+    constexpr auto kMaxWait = std::chrono::seconds(10);
+    const auto deadline = std::chrono::steady_clock::now() + kMaxWait;
+    for (;;) {
+      std::vector<std::pair<std::string, std::shared_ptr<exec::Task>>>
+          runningTasks;
+      for (const auto& [taskId, prestoTask] : taskManager_->tasks()) {
+        if (prestoTask->task != nullptr && prestoTask->task->isRunning()) {
+          runningTasks.emplace_back(taskId, prestoTask->task);
+        }
+      }
+      if (runningTasks.empty()) {
+        return;
+      }
+      if (std::chrono::steady_clock::now() >= deadline) {
+        std::vector<std::string> runningTaskIds;
+        for (const auto& [taskId, task] : runningTasks) {
+          runningTaskIds.push_back(taskId);
+        }
+        ADD_FAILURE() << "Tasks still running after " << kMaxWait.count()
+                      << "s: " << folly::join(", ", runningTaskIds);
+        // Abort them, which removes them from the output buffer manager, and
+        // wait for any drivers still running to close.
+        for (const auto& [taskId, task] : runningTasks) {
+          taskManager_->deleteTask(
+              taskId,
+              /*abort=*/true,
+              /*summarize=*/false,
+              /*shouldDropTask=*/false);
+          // The task may have finished on its own before the abort.
+          EXPECT_TRUE(
+              velox::exec::test::TaskMonitor::waitForFinish(
+                  *task, task->state(), 3'000'000))
+              << "Drivers of task " << taskId << " did not finish";
+        }
+        return;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+  }
+
   std::unique_ptr<protocol::TaskInfo> createOutputTask(
       const std::vector<std::string>& taskUris,
       const RowTypePtr& outputType,
@@ -622,6 +672,7 @@ class TaskManagerTest : public exec::test::OperatorTestBase,
                             cbState)
                         .get();
 
+    waitForAllTasksToFinish();
     return std::make_pair(
         taskInfo->stats.peakUserMemoryInBytes,
         taskInfo->stats.peakTotalMemoryInBytes);
@@ -1325,6 +1376,7 @@ TEST_P(TaskManagerTest, tableScanMultipleTasks) {
       tasks, planFragment.planNode->outputType(), splitSequenceId);
   assertResults(
       outputTaskInfo->taskId, rowType_, "SELECT * FROM tmp WHERE c0 % 5 = 1");
+  waitForAllTasksToFinish();
 }
 
 TEST_P(TaskManagerTest, countAggregation) {
@@ -1394,6 +1446,7 @@ TEST_P(TaskManagerTest, distributedSort) {
   const std::string finalTaskId = taskIdGenerator.makeTaskId(0, 0);
   createOrUpdateTask(finalTaskId, updateRequest, finalSortPlan);
   assertResults(finalTaskId, rowType_, "SELECT * FROM tmp ORDER BY c0");
+  waitForAllTasksToFinish();
 
   auto infoRequestState = http::CallbackRequestHandlerState::create();
   auto statusRequestState = http::CallbackRequestHandlerState::create();
