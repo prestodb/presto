@@ -16,13 +16,19 @@ package com.facebook.presto.util;
 import com.facebook.presto.common.function.SqlFunctionProperties;
 import com.facebook.presto.common.type.DateTimeEncoding;
 import com.facebook.presto.common.type.TimeZoneKey;
+import com.facebook.presto.common.type.TimeZoneNotSupportedException;
+import com.facebook.presto.spi.PrestoException;
+import io.airlift.slice.Slice;
 import org.joda.time.DateTime;
 import org.joda.time.DateTimeZone;
 import org.joda.time.chrono.ISOChronology;
 
 import static com.facebook.presto.common.type.DateTimeEncoding.unpackZoneKey;
 import static com.facebook.presto.common.type.TimeZoneKey.MAX_TIME_ZONE_KEY;
+import static com.facebook.presto.common.type.TimeZoneKey.getTimeZoneKey;
 import static com.facebook.presto.common.type.TimeZoneKey.getTimeZoneKeys;
+import static com.facebook.presto.spi.StandardErrorCode.INVALID_FUNCTION_ARGUMENT;
+import static java.lang.String.format;
 
 public final class DateTimeZoneIndex
 {
@@ -62,6 +68,17 @@ public final class DateTimeZoneIndex
             return unpackChronology(timestampWithTimeZone);
         }
         return getChronology(properties.getTimeZoneKey());
+    }
+
+    // Parses the zone argument of a function such as hour(x, zone). Fails with INVALID_FUNCTION_ARGUMENT for an unknown zone.
+    public static TimeZoneKey parseZoneArgument(Slice zone)
+    {
+        try {
+            return getTimeZoneKey(zone.toStringUtf8());
+        }
+        catch (TimeZoneNotSupportedException | IllegalArgumentException e) {
+            throw new PrestoException(INVALID_FUNCTION_ARGUMENT, format("Unknown time zone: '%s'", zone.toStringUtf8()), e);
+        }
     }
 
     public static DateTimeZone getDateTimeZone(TimeZoneKey zoneKey)
