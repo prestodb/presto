@@ -56,10 +56,10 @@ import static com.facebook.presto.spi.StandardErrorCode.NOT_SUPPORTED;
 import static com.facebook.presto.spi.StandardErrorCode.NUMERIC_VALUE_OUT_OF_RANGE;
 import static com.facebook.presto.spi.function.SqlFunctionVisibility.HIDDEN;
 import static com.facebook.presto.type.DateTimeOperators.modulo24Hour;
-import static com.facebook.presto.util.DateTimeZoneIndex.extractZoneOffsetMinutes;
 import static com.facebook.presto.util.DateTimeZoneIndex.getChronology;
 import static com.facebook.presto.util.DateTimeZoneIndex.getDateTimeZone;
 import static com.facebook.presto.util.DateTimeZoneIndex.packDateTimeWithZone;
+import static com.facebook.presto.util.DateTimeZoneIndex.parseZoneArgument;
 import static com.facebook.presto.util.DateTimeZoneIndex.renderingChronology;
 import static com.facebook.presto.util.DateTimeZoneIndex.unpackChronology;
 import static com.facebook.presto.util.Failures.checkCondition;
@@ -67,6 +67,7 @@ import static io.airlift.slice.Slices.utf8Slice;
 import static java.lang.Math.toIntExact;
 import static java.util.Locale.ENGLISH;
 import static java.util.concurrent.TimeUnit.DAYS;
+import static java.util.concurrent.TimeUnit.HOURS;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 
 public final class DateTimeFunctions
@@ -291,10 +292,22 @@ public final class DateTimeFunctions
     // the maximum year represented by 64bits timestamp is ~584944387 it may require up to 35 characters.
     public static Slice toISO8601FromTimestampWithTimeZone(SqlFunctionProperties properties, @SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long timestampWithTimeZone)
     {
-        long millisUtc = unpackMillisUtc(timestampWithTimeZone);
+        return toISO8601(renderingChronology(properties, timestampWithTimeZone), timestampWithTimeZone);
+    }
+
+    @ScalarFunction("to_iso8601")
+    @LiteralParameters("x")
+    @SqlType("varchar(35)")
+    public static Slice toISO8601FromTimestampWithTimeZone(@SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long timestampWithTimeZone, @SqlType("varchar(x)") Slice zone)
+    {
+        return toISO8601(getChronology(parseZoneArgument(zone)), timestampWithTimeZone);
+    }
+
+    private static Slice toISO8601(ISOChronology chronology, long timestampWithTimeZone)
+    {
         DateTimeFormatter formatter = ISODateTimeFormat.dateTime()
-                .withChronology(renderingChronology(properties, timestampWithTimeZone));
-        return utf8Slice(formatter.print(millisUtc));
+                .withChronology(chronology);
+        return utf8Slice(formatter.print(unpackMillisUtc(timestampWithTimeZone)));
     }
 
     @ScalarFunction("to_iso8601")
@@ -483,6 +496,20 @@ public final class DateTimeFunctions
         return updateMillisUtc(millis, timestampWithTimeZone);
     }
 
+    @Description("truncate to the specified precision in the given time zone")
+    @ScalarFunction("date_trunc")
+    @LiteralParameters({"x", "y"})
+    @SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE)
+    public static long truncateTimestampWithTimezone(
+            @SqlType("varchar(x)") Slice unit,
+            @SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long timestampWithTimeZone,
+            @SqlType("varchar(y)") Slice zone)
+    {
+        TimeZoneKey zoneKey = parseZoneArgument(zone);
+        long millis = getTimestampField(getChronology(zoneKey), unit).roundFloor(unpackMillisUtc(timestampWithTimeZone));
+        return packDateTimeWithZone(millis, zoneKey);
+    }
+
     @Description("add the specified amount of date to the given date")
     @LiteralParameters("x")
     @ScalarFunction("date_add")
@@ -552,6 +579,21 @@ public final class DateTimeFunctions
         return updateMillisUtc(millis, timestampWithTimeZone);
     }
 
+    @Description("add the specified amount of time to the given timestamp in the given time zone")
+    @LiteralParameters({"x", "y"})
+    @ScalarFunction("date_add")
+    @SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE)
+    public static long addFieldValueTimestampWithTimeZone(
+            @SqlType("varchar(x)") Slice unit,
+            @SqlType(StandardTypes.BIGINT) long value,
+            @SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long timestampWithTimeZone,
+            @SqlType("varchar(y)") Slice zone)
+    {
+        TimeZoneKey zoneKey = parseZoneArgument(zone);
+        long millis = getTimestampField(getChronology(zoneKey), unit).add(unpackMillisUtc(timestampWithTimeZone), toIntExact(value));
+        return packDateTimeWithZone(millis, zoneKey);
+    }
+
     @Description("difference of the given dates in the given unit")
     @ScalarFunction("date_diff")
     @LiteralParameters("x")
@@ -616,6 +658,24 @@ public final class DateTimeFunctions
             @SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long timestampWithTimeZone2)
     {
         return getTimestampField(renderingChronology(properties, timestampWithTimeZone1), unit).getDifferenceAsLong(unpackMillisUtc(timestampWithTimeZone2), unpackMillisUtc(timestampWithTimeZone1));
+    }
+
+    @Description("difference of the given times in the given unit in the given time zone")
+    @ScalarFunction("date_diff")
+    @LiteralParameters({"x", "y"})
+    @SqlType(StandardTypes.BIGINT)
+    public static long diffTimestampWithTimeZone(
+            @SqlType("varchar(x)") Slice unit,
+            @SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long timestampWithTimeZone1,
+            @SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long timestampWithTimeZone2,
+            @SqlType("varchar(y)") Slice zone)
+    {
+        // Units up to an hour have the same length in every zone, so only day and longer units read the zone.
+        DateTimeField field = getTimestampField(UTC_CHRONOLOGY, unit);
+        if (field.getDurationField().getUnitMillis() > HOURS.toMillis(1)) {
+            field = getTimestampField(getChronology(parseZoneArgument(zone)), unit);
+        }
+        return field.getDifferenceAsLong(unpackMillisUtc(timestampWithTimeZone2), unpackMillisUtc(timestampWithTimeZone1));
     }
 
     private static DateTimeField getDateField(ISOChronology chronology, Slice unit)
@@ -771,6 +831,19 @@ public final class DateTimeFunctions
         return formatDatetime(renderingChronology(properties, timestampWithTimeZone), properties.getSessionLocale(), unpackMillisUtc(timestampWithTimeZone), formatString);
     }
 
+    @Description("formats the given time by the given format in the given time zone")
+    @ScalarFunction("format_datetime")
+    @LiteralParameters({"x", "y"})
+    @SqlType(StandardTypes.VARCHAR)
+    public static Slice formatDatetimeWithTimeZone(
+            SqlFunctionProperties properties,
+            @SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long timestampWithTimeZone,
+            @SqlType("varchar(x)") Slice formatString,
+            @SqlType("varchar(y)") Slice zone)
+    {
+        return formatDatetime(getChronology(parseZoneArgument(zone)), properties.getSessionLocale(), unpackMillisUtc(timestampWithTimeZone), formatString);
+    }
+
     private static Slice formatDatetime(ISOChronology chronology, Locale locale, long timestamp, Slice formatString)
     {
         try {
@@ -806,6 +879,18 @@ public final class DateTimeFunctions
             @SqlType("varchar(x)") Slice formatString)
     {
         return dateFormat(renderingChronology(properties, timestampWithTimeZone), properties.getSessionLocale(), unpackMillisUtc(timestampWithTimeZone), formatString);
+    }
+
+    @ScalarFunction("date_format")
+    @LiteralParameters({"x", "y"})
+    @SqlType(StandardTypes.VARCHAR)
+    public static Slice dateFormatWithTimeZone(
+            SqlFunctionProperties properties,
+            @SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long timestampWithTimeZone,
+            @SqlType("varchar(x)") Slice formatString,
+            @SqlType("varchar(y)") Slice zone)
+    {
+        return dateFormat(getChronology(parseZoneArgument(zone)), properties.getSessionLocale(), unpackMillisUtc(timestampWithTimeZone), formatString);
     }
 
     private static Slice dateFormat(ISOChronology chronology, Locale locale, long timestamp, Slice formatString)
@@ -903,6 +988,15 @@ public final class DateTimeFunctions
         return renderingChronology(properties, timestampWithTimeZone).secondOfMinute().get(unpackMillisUtc(timestampWithTimeZone));
     }
 
+    @Description("second of the minute of the given timestamp in the given time zone")
+    @ScalarFunction("second")
+    @LiteralParameters("x")
+    @SqlType(StandardTypes.BIGINT)
+    public static long secondFromTimestampWithTimeZone(@SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long timestampWithTimeZone, @SqlType("varchar(x)") Slice zone)
+    {
+        return getChronology(parseZoneArgument(zone)).secondOfMinute().get(unpackMillisUtc(timestampWithTimeZone));
+    }
+
     @Description("second of the minute of the given time")
     @ScalarFunction("second")
     @SqlType(StandardTypes.BIGINT)
@@ -951,6 +1045,15 @@ public final class DateTimeFunctions
     public static long minuteFromTimestampWithTimeZone(SqlFunctionProperties properties, @SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long timestampWithTimeZone)
     {
         return renderingChronology(properties, timestampWithTimeZone).minuteOfHour().get(unpackMillisUtc(timestampWithTimeZone));
+    }
+
+    @Description("minute of the hour of the given timestamp in the given time zone")
+    @ScalarFunction("minute")
+    @LiteralParameters("x")
+    @SqlType(StandardTypes.BIGINT)
+    public static long minuteFromTimestampWithTimeZone(@SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long timestampWithTimeZone, @SqlType("varchar(x)") Slice zone)
+    {
+        return getChronology(parseZoneArgument(zone)).minuteOfHour().get(unpackMillisUtc(timestampWithTimeZone));
     }
 
     @Description("minute of the hour of the given time")
@@ -1003,6 +1106,15 @@ public final class DateTimeFunctions
         return renderingChronology(properties, timestampWithTimeZone).hourOfDay().get(unpackMillisUtc(timestampWithTimeZone));
     }
 
+    @Description("hour of the day of the given timestamp in the given time zone")
+    @ScalarFunction("hour")
+    @LiteralParameters("x")
+    @SqlType(StandardTypes.BIGINT)
+    public static long hourFromTimestampWithTimeZone(@SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long timestampWithTimeZone, @SqlType("varchar(x)") Slice zone)
+    {
+        return getChronology(parseZoneArgument(zone)).hourOfDay().get(unpackMillisUtc(timestampWithTimeZone));
+    }
+
     @Description("hour of the day of the given time")
     @ScalarFunction("hour")
     @SqlType(StandardTypes.BIGINT)
@@ -1053,6 +1165,15 @@ public final class DateTimeFunctions
         return renderingChronology(properties, timestampWithTimeZone).dayOfWeek().get(unpackMillisUtc(timestampWithTimeZone));
     }
 
+    @Description("day of the week of the given timestamp in the given time zone")
+    @ScalarFunction(value = "day_of_week", alias = "dow")
+    @LiteralParameters("x")
+    @SqlType(StandardTypes.BIGINT)
+    public static long dayOfWeekFromTimestampWithTimeZone(@SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long timestampWithTimeZone, @SqlType("varchar(x)") Slice zone)
+    {
+        return getChronology(parseZoneArgument(zone)).dayOfWeek().get(unpackMillisUtc(timestampWithTimeZone));
+    }
+
     @Description("day of the week of the given date")
     @ScalarFunction(value = "day_of_week", alias = "dow")
     @SqlType(StandardTypes.BIGINT)
@@ -1082,6 +1203,15 @@ public final class DateTimeFunctions
         return renderingChronology(properties, timestampWithTimeZone).dayOfMonth().get(unpackMillisUtc(timestampWithTimeZone));
     }
 
+    @Description("day of the month of the given timestamp in the given time zone")
+    @ScalarFunction(value = "day", alias = "day_of_month")
+    @LiteralParameters("x")
+    @SqlType(StandardTypes.BIGINT)
+    public static long dayFromTimestampWithTimeZone(@SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long timestampWithTimeZone, @SqlType("varchar(x)") Slice zone)
+    {
+        return getChronology(parseZoneArgument(zone)).dayOfMonth().get(unpackMillisUtc(timestampWithTimeZone));
+    }
+
     @Description("day of the month of the given date")
     @ScalarFunction(value = "day", alias = "day_of_month")
     @SqlType(StandardTypes.BIGINT)
@@ -1103,7 +1233,20 @@ public final class DateTimeFunctions
     @SqlType(StandardTypes.DATE)
     public static long lastDayOfMonthFromTimestampWithTimeZone(SqlFunctionProperties properties, @SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long timestampWithTimeZone)
     {
-        ISOChronology isoChronology = renderingChronology(properties, timestampWithTimeZone);
+        return lastDayOfMonth(renderingChronology(properties, timestampWithTimeZone), timestampWithTimeZone);
+    }
+
+    @Description("last day of the month of the given timestamp in the given time zone")
+    @ScalarFunction("last_day_of_month")
+    @LiteralParameters("x")
+    @SqlType(StandardTypes.DATE)
+    public static long lastDayOfMonthFromTimestampWithTimeZone(@SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long timestampWithTimeZone, @SqlType("varchar(x)") Slice zone)
+    {
+        return lastDayOfMonth(getChronology(parseZoneArgument(zone)), timestampWithTimeZone);
+    }
+
+    private static long lastDayOfMonth(ISOChronology isoChronology, long timestampWithTimeZone)
+    {
         long millis = unpackMillisUtc(timestampWithTimeZone);
         // Calculate point in time corresponding to midnight (00:00) of first day of next month in the given zone.
         millis = isoChronology.monthOfYear().roundCeiling(millis + 1);
@@ -1155,6 +1298,15 @@ public final class DateTimeFunctions
         return renderingChronology(properties, timestampWithTimeZone).dayOfYear().get(unpackMillisUtc(timestampWithTimeZone));
     }
 
+    @Description("day of the year of the given timestamp in the given time zone")
+    @ScalarFunction(value = "day_of_year", alias = "doy")
+    @LiteralParameters("x")
+    @SqlType(StandardTypes.BIGINT)
+    public static long dayOfYearFromTimestampWithTimeZone(@SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long timestampWithTimeZone, @SqlType("varchar(x)") Slice zone)
+    {
+        return getChronology(parseZoneArgument(zone)).dayOfYear().get(unpackMillisUtc(timestampWithTimeZone));
+    }
+
     @Description("day of the year of the given date")
     @ScalarFunction(value = "day_of_year", alias = "doy")
     @SqlType(StandardTypes.BIGINT)
@@ -1182,6 +1334,15 @@ public final class DateTimeFunctions
     public static long weekFromTimestampWithTimeZone(SqlFunctionProperties properties, @SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long timestampWithTimeZone)
     {
         return renderingChronology(properties, timestampWithTimeZone).weekOfWeekyear().get(unpackMillisUtc(timestampWithTimeZone));
+    }
+
+    @Description("week of the year of the given timestamp in the given time zone")
+    @ScalarFunction(value = "week", alias = "week_of_year")
+    @LiteralParameters("x")
+    @SqlType(StandardTypes.BIGINT)
+    public static long weekFromTimestampWithTimeZone(@SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long timestampWithTimeZone, @SqlType("varchar(x)") Slice zone)
+    {
+        return getChronology(parseZoneArgument(zone)).weekOfWeekyear().get(unpackMillisUtc(timestampWithTimeZone));
     }
 
     @Description("week of the year of the given date")
@@ -1213,6 +1374,15 @@ public final class DateTimeFunctions
         return renderingChronology(properties, timestampWithTimeZone).weekyear().get(unpackMillisUtc(timestampWithTimeZone));
     }
 
+    @Description("year of the ISO week of the given timestamp in the given time zone")
+    @ScalarFunction(value = "year_of_week", alias = "yow")
+    @LiteralParameters("x")
+    @SqlType(StandardTypes.BIGINT)
+    public static long yearOfWeekFromTimestampWithTimeZone(@SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long timestampWithTimeZone, @SqlType("varchar(x)") Slice zone)
+    {
+        return getChronology(parseZoneArgument(zone)).weekyear().get(unpackMillisUtc(timestampWithTimeZone));
+    }
+
     @Description("year of the ISO week of the given date")
     @ScalarFunction(value = "year_of_week", alias = "yow")
     @SqlType(StandardTypes.BIGINT)
@@ -1240,6 +1410,15 @@ public final class DateTimeFunctions
     public static long monthFromTimestampWithTimeZone(SqlFunctionProperties properties, @SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long timestampWithTimeZone)
     {
         return renderingChronology(properties, timestampWithTimeZone).monthOfYear().get(unpackMillisUtc(timestampWithTimeZone));
+    }
+
+    @Description("month of the year of the given timestamp in the given time zone")
+    @ScalarFunction("month")
+    @LiteralParameters("x")
+    @SqlType(StandardTypes.BIGINT)
+    public static long monthFromTimestampWithTimeZone(@SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long timestampWithTimeZone, @SqlType("varchar(x)") Slice zone)
+    {
+        return getChronology(parseZoneArgument(zone)).monthOfYear().get(unpackMillisUtc(timestampWithTimeZone));
     }
 
     @Description("month of the year of the given date")
@@ -1279,6 +1458,15 @@ public final class DateTimeFunctions
         return QUARTER_OF_YEAR.getField(renderingChronology(properties, timestampWithTimeZone)).get(unpackMillisUtc(timestampWithTimeZone));
     }
 
+    @Description("quarter of the year of the given timestamp in the given time zone")
+    @ScalarFunction("quarter")
+    @LiteralParameters("x")
+    @SqlType(StandardTypes.BIGINT)
+    public static long quarterFromTimestampWithTimeZone(@SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long timestampWithTimeZone, @SqlType("varchar(x)") Slice zone)
+    {
+        return QUARTER_OF_YEAR.getField(getChronology(parseZoneArgument(zone))).get(unpackMillisUtc(timestampWithTimeZone));
+    }
+
     @Description("quarter of the year of the given date")
     @ScalarFunction("quarter")
     @SqlType(StandardTypes.BIGINT)
@@ -1308,6 +1496,15 @@ public final class DateTimeFunctions
         return renderingChronology(properties, timestampWithTimeZone).year().get(unpackMillisUtc(timestampWithTimeZone));
     }
 
+    @Description("year of the given timestamp in the given time zone")
+    @ScalarFunction("year")
+    @LiteralParameters("x")
+    @SqlType(StandardTypes.BIGINT)
+    public static long yearFromTimestampWithTimeZone(@SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long timestampWithTimeZone, @SqlType("varchar(x)") Slice zone)
+    {
+        return getChronology(parseZoneArgument(zone)).year().get(unpackMillisUtc(timestampWithTimeZone));
+    }
+
     @Description("year of the given date")
     @ScalarFunction("year")
     @SqlType(StandardTypes.BIGINT)
@@ -1327,17 +1524,45 @@ public final class DateTimeFunctions
     @Description("time zone minute of the given timestamp")
     @ScalarFunction("timezone_minute")
     @SqlType(StandardTypes.BIGINT)
-    public static long timeZoneMinuteFromTimestampWithTimeZone(@SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long timestampWithTimeZone)
+    public static long timeZoneMinuteFromTimestampWithTimeZone(SqlFunctionProperties properties, @SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long timestampWithTimeZone)
     {
-        return extractZoneOffsetMinutes(timestampWithTimeZone) % 60;
+        return timeZoneMinute(renderingChronology(properties, timestampWithTimeZone), timestampWithTimeZone);
+    }
+
+    @Description("time zone minute of the given time zone at the given timestamp")
+    @ScalarFunction("timezone_minute")
+    @LiteralParameters("x")
+    @SqlType(StandardTypes.BIGINT)
+    public static long timeZoneMinuteFromTimestampWithTimeZone(@SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long timestampWithTimeZone, @SqlType("varchar(x)") Slice zone)
+    {
+        return timeZoneMinute(getChronology(parseZoneArgument(zone)), timestampWithTimeZone);
+    }
+
+    private static long timeZoneMinute(ISOChronology chronology, long timestampWithTimeZone)
+    {
+        return MILLISECONDS.toMinutes(chronology.getZone().getOffset(unpackMillisUtc(timestampWithTimeZone))) % 60;
     }
 
     @Description("time zone hour of the given timestamp")
     @ScalarFunction("timezone_hour")
     @SqlType(StandardTypes.BIGINT)
-    public static long timeZoneHourFromTimestampWithTimeZone(@SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long timestampWithTimeZone)
+    public static long timeZoneHourFromTimestampWithTimeZone(SqlFunctionProperties properties, @SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long timestampWithTimeZone)
     {
-        return extractZoneOffsetMinutes(timestampWithTimeZone) / 60;
+        return timeZoneHour(renderingChronology(properties, timestampWithTimeZone), timestampWithTimeZone);
+    }
+
+    @Description("time zone hour of the given time zone at the given timestamp")
+    @ScalarFunction("timezone_hour")
+    @LiteralParameters("x")
+    @SqlType(StandardTypes.BIGINT)
+    public static long timeZoneHourFromTimestampWithTimeZone(@SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long timestampWithTimeZone, @SqlType("varchar(x)") Slice zone)
+    {
+        return timeZoneHour(getChronology(parseZoneArgument(zone)), timestampWithTimeZone);
+    }
+
+    private static long timeZoneHour(ISOChronology chronology, long timestampWithTimeZone)
+    {
+        return MILLISECONDS.toHours(chronology.getZone().getOffset(unpackMillisUtc(timestampWithTimeZone)));
     }
 
     @SuppressWarnings("fallthrough")

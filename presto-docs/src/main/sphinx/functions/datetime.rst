@@ -38,6 +38,31 @@ For a ``TIMESTAMP WITH TIME ZONE`` input, the result depends on
 ``TIMESTAMP WITH TIME ZONE`` in the requested zone. When disabled, the result
 is a ``TIMESTAMP`` containing the wall-clock time in the requested zone.
 
+:func:`!date`, :func:`!date_add`, :func:`!date_diff`, :func:`!date_format`,
+:func:`!date_trunc`, :func:`!format_datetime`, :func:`!last_day_of_month`,
+:func:`!to_iso8601` and the convenience extraction functions other than
+:func:`!millisecond` accept a ``TIMESTAMP WITH TIME ZONE`` followed by a
+``zone`` argument. They read the value's instant in ``zone``, so the result
+is the same with either ``legacy_timestamp_with_timezone`` setting and any
+session time zone::
+
+    SELECT hour(TIMESTAMP '2027-03-14 02:30 UTC', 'UTC');           -- 2
+    SELECT hour(TIMESTAMP '2027-03-14 02:30 UTC', 'Asia/Kolkata');  -- 8
+
+``zone`` is a zone name or offset such as ``+05:30``. It may be any
+``VARCHAR`` expression, such as a column, so each row is read in its own
+zone. A row with a NULL ``zone`` returns NULL. An unknown ``zone`` is an
+error for each row that reads a value in it or labels its result with it.
+``TRY`` turns those rows into NULL. ``date_add`` and ``date_trunc`` label
+their result with ``zone``, so they fail on an unknown ``zone`` for every
+unit.
+
+A ``DATE`` argument is first cast to ``TIMESTAMP WITH TIME ZONE`` at midnight
+in the session time zone, so the result depends on the session time zone. So
+does a ``TIMESTAMP`` argument when the ``legacy_timestamp`` session property is
+disabled, because the cast then reads it as a wall-clock time in the session
+time zone.
+
 Date and Time Functions
 -----------------------
 
@@ -62,9 +87,20 @@ Date and Time Functions
 
     This is an alias for ``CAST(x AS date)``.
 
+.. function:: date(x, zone) -> date
+    :noindex:
+
+    Returns the date of ``x`` in ``zone``. ``x`` is a timestamp with time zone.
+
 .. function:: last_day_of_month(x) -> date
 
     Returns the last day of the month.
+
+.. function:: last_day_of_month(x, zone) -> date
+    :noindex:
+
+    Returns the last day of the month of ``x`` in ``zone``. ``x`` is a
+    timestamp with time zone.
 
 .. function:: from_iso8601_timestamp(string) -> timestamp with time zone
 
@@ -104,6 +140,12 @@ Date and Time Functions
 
     Formats ``x`` as an ISO 8601 string. ``x`` can be date, timestamp, or
     timestamp with time zone.
+
+.. function:: to_iso8601(x, zone) -> varchar
+    :noindex:
+
+    Formats ``x`` in ``zone`` as an ISO 8601 string. ``x`` is a timestamp with
+    time zone.
 
 .. function:: to_milliseconds(interval) -> bigint
 
@@ -145,6 +187,12 @@ The above examples use the timestamp ``2001-08-22 03:04:05.321`` as the input.
 
     Returns ``x`` truncated to ``unit``.
 
+.. function:: date_trunc(unit, x, zone) -> timestamp with time zone
+    :noindex:
+
+    Returns the instant that starts the ``unit`` containing ``x`` in ``zone``,
+    labeled with ``zone``. ``x`` is a timestamp with time zone.
+
 Interval Functions
 ------------------
 
@@ -169,9 +217,24 @@ Unit              Description
     Adds an interval ``value`` of type ``unit`` to ``timestamp``.
     Subtraction can be performed by using a negative value.
 
+.. function:: date_add(unit, value, timestamp, zone) -> timestamp with time zone
+    :noindex:
+
+    Adds an interval ``value`` of type ``unit`` to ``timestamp`` on the
+    calendar of ``zone`` and labels the result with ``zone``. ``timestamp`` is
+    a timestamp with time zone.
+
 .. function:: date_diff(unit, timestamp1, timestamp2) -> bigint
 
     Returns ``timestamp2 - timestamp1`` expressed in terms of ``unit``.
+
+.. function:: date_diff(unit, timestamp1, timestamp2, zone) -> bigint
+    :noindex:
+
+    Returns ``timestamp2 - timestamp1`` expressed in terms of ``unit`` on the
+    calendar of ``zone``. ``timestamp1`` and ``timestamp2`` are timestamps with
+    time zone. Units of an hour or less have the same length in every zone, so
+    they do not read ``zone`` and do not fail on an unknown ``zone``.
 
 Duration Function
 -----------------
@@ -255,6 +318,12 @@ Specifier Description
 
     Formats ``timestamp`` as a string using ``format``.
 
+.. function:: date_format(timestamp, format, zone) -> varchar
+    :noindex:
+
+    Formats ``timestamp`` in ``zone`` as a string using ``format``.
+    ``timestamp`` is a timestamp with time zone.
+
 .. function:: date_parse(string, format) -> timestamp
 
     Parses ``string`` into a timestamp using ``format``.
@@ -270,6 +339,12 @@ JodaTime's `DateTimeFormat`_ pattern format.
 .. function:: format_datetime(timestamp, format) -> varchar
 
     Formats ``timestamp`` as a string using ``format``.
+
+.. function:: format_datetime(timestamp, format, zone) -> varchar
+    :noindex:
+
+    Formats ``timestamp`` in ``zone`` as a string using ``format``. Time zone
+    fields print ``zone``. ``timestamp`` is a timestamp with time zone.
 
 .. function:: parse_datetime(string, format) -> timestamp with time zone
 
@@ -313,6 +388,10 @@ field to be extracted. Most fields support all date and time types.
 
 Convenience Extraction Functions
 --------------------------------
+
+Except :func:`!millisecond`, which is the same in every zone, these functions
+also take a ``TIMESTAMP WITH TIME ZONE`` followed by a ``zone`` argument, such
+as ``year(x, zone)``. See `Time Zone Conversion`_.
 
 .. function:: day(x) -> bigint
 
@@ -368,11 +447,30 @@ Convenience Extraction Functions
 
 .. function:: timezone_hour(timestamp) -> bigint
 
-    Returns the hour of the time zone offset from ``timestamp``.
+    Returns the hour of the UTC offset of the zone ``timestamp`` is read in:
+    the zone stored in ``timestamp`` when ``legacy_timestamp_with_timezone`` is
+    enabled, the session time zone otherwise.
+
+.. function:: timezone_hour(timestamp, zone) -> bigint
+    :noindex:
+
+    Returns the hour of the UTC offset of ``zone`` at the instant ``timestamp``
+    represents. ``timestamp`` is a timestamp with time zone::
+
+        SELECT timezone_hour(TIMESTAMP '2027-01-01 03:30 UTC', 'America/Los_Angeles'); -- -8
+        SELECT timezone_hour(TIMESTAMP '2027-07-01 03:30 UTC', 'America/Los_Angeles'); -- -7
 
 .. function:: timezone_minute(timestamp) -> bigint
 
-    Returns the minute of the time zone offset from ``timestamp``.
+    Returns the minute of the UTC offset of the zone ``timestamp`` is read in:
+    the zone stored in ``timestamp`` when ``legacy_timestamp_with_timezone`` is
+    enabled, the session time zone otherwise.
+
+.. function:: timezone_minute(timestamp, zone) -> bigint
+    :noindex:
+
+    Returns the minute of the UTC offset of ``zone`` at the instant
+    ``timestamp`` represents. ``timestamp`` is a timestamp with time zone.
 
 .. function:: week(x) -> bigint
 
