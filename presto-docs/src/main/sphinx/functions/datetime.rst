@@ -368,11 +368,15 @@ Convenience Extraction Functions
 
 .. function:: timezone_hour(timestamp) -> bigint
 
-    Returns the hour of the time zone offset from ``timestamp``.
+    Returns the hour of the UTC offset of the zone ``timestamp`` is read in:
+    the zone stored in ``timestamp`` when ``legacy_timestamp_with_timezone`` is
+    enabled, the session time zone otherwise.
 
 .. function:: timezone_minute(timestamp) -> bigint
 
-    Returns the minute of the time zone offset from ``timestamp``.
+    Returns the minute of the UTC offset of the zone ``timestamp`` is read in:
+    the zone stored in ``timestamp`` when ``legacy_timestamp_with_timezone`` is
+    enabled, the session time zone otherwise.
 
 .. function:: week(x) -> bigint
 
