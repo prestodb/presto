@@ -1186,15 +1186,34 @@ public abstract class TestDateTimeFunctionsBase
     }
 
     @Test
-    public void testTimeZoneOffsetIgnoresSessionZone()
+    public void testTimeZoneOffsetByMode()
     {
-        // timezone_hour and timezone_minute report the offset the value carries, so the session zone never applies.
-        TimeZoneKey newYork = getTimeZoneKey("America/New_York");
-        for (boolean legacyTimestampWithTimezone : new boolean[] {true, false}) {
-            try (FunctionAssertions assertions = new FunctionAssertions(renderingSession(newYork, legacyTimestampWithTimezone))) {
-                assertions.assertFunction("timezone_hour(TIMESTAMP '1970-01-01 04:00:00 -04:00')", BIGINT, -4L);
-                assertions.assertFunction("timezone_minute(TIMESTAMP '1970-01-01 11:00:00 +05:30')", BIGINT, 30L);
-            }
+        // timezone_hour and timezone_minute report the offset of the zone the value is read in: the zone the value carries under
+        // legacy_timestamp_with_timezone, the session zone at the value's instant otherwise.
+        TimeZoneKey losAngeles = getTimeZoneKey("America/Los_Angeles");
+        String minusFour = "TIMESTAMP '1970-01-01 04:00:00 -04:00'";
+        String plusFiveThirty = "TIMESTAMP '1970-01-01 11:00:00 +05:30'";
+        // Both read 01:30 in Los Angeles: first in PDT (-07:00), then in PST (-08:00).
+        String firstOneThirty = "TIMESTAMP '2023-11-05 08:30:00 UTC'";
+        String secondOneThirty = "TIMESTAMP '2023-11-05 09:30:00 UTC'";
+
+        try (FunctionAssertions legacy = new FunctionAssertions(renderingSession(losAngeles, true))) {
+            legacy.assertFunction("timezone_hour(" + minusFour + ")", BIGINT, -4L);
+            legacy.assertFunction("timezone_minute(" + plusFiveThirty + ")", BIGINT, 30L);
+            legacy.assertFunction("timezone_hour(" + firstOneThirty + ")", BIGINT, 0L);
+        }
+
+        try (FunctionAssertions sessionZone = new FunctionAssertions(renderingSession(losAngeles, false))) {
+            sessionZone.assertFunction("timezone_hour(" + minusFour + ")", BIGINT, -8L);
+            sessionZone.assertFunction("timezone_minute(" + plusFiveThirty + ")", BIGINT, 0L);
+            sessionZone.assertFunction("timezone_hour(" + firstOneThirty + ")", BIGINT, -7L);
+            sessionZone.assertFunction("timezone_hour(" + secondOneThirty + ")", BIGINT, -8L);
+            sessionZone.assertFunction("extract(timezone_hour FROM " + secondOneThirty + ")", BIGINT, -8L);
+        }
+
+        try (FunctionAssertions sessionZone = new FunctionAssertions(renderingSession(getTimeZoneKey("Asia/Kolkata"), false))) {
+            sessionZone.assertFunction("timezone_minute(" + firstOneThirty + ")", BIGINT, 30L);
+            sessionZone.assertFunction("extract(timezone_minute FROM " + firstOneThirty + ")", BIGINT, 30L);
         }
     }
 

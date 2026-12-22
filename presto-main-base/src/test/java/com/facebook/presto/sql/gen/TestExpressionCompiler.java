@@ -1543,9 +1543,13 @@ public class TestExpressionCompiler
             case SECOND:
                 return DateTimeFunctions.secondFromTimestamp(session.getSqlFunctionProperties(), value);
             case TIMEZONE_MINUTE:
-                return DateTimeFunctions.timeZoneMinuteFromTimestampWithTimeZone(packDateTimeWithZone(value, session.getSqlFunctionProperties().isLegacyTimestamp() ? session.getSqlFunctionProperties().getTimeZoneKey() : UTC_KEY));
+                return DateTimeFunctions.timeZoneMinuteFromTimestampWithTimeZone(
+                        session.getSqlFunctionProperties(),
+                        packDateTimeWithZone(value, session.getSqlFunctionProperties().isLegacyTimestamp() ? session.getSqlFunctionProperties().getTimeZoneKey() : UTC_KEY));
             case TIMEZONE_HOUR:
-                return DateTimeFunctions.timeZoneHourFromTimestampWithTimeZone(packDateTimeWithZone(value, session.getSqlFunctionProperties().isLegacyTimestamp() ? session.getSqlFunctionProperties().getTimeZoneKey() : UTC_KEY));
+                return DateTimeFunctions.timeZoneHourFromTimestampWithTimeZone(
+                        session.getSqlFunctionProperties(),
+                        packDateTimeWithZone(value, session.getSqlFunctionProperties().isLegacyTimestamp() ? session.getSqlFunctionProperties().getTimeZoneKey() : UTC_KEY));
         }
         throw new AssertionError("Unhandled field: " + field);
     }

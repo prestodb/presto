@@ -56,7 +56,6 @@ import static com.facebook.presto.spi.StandardErrorCode.NOT_SUPPORTED;
 import static com.facebook.presto.spi.StandardErrorCode.NUMERIC_VALUE_OUT_OF_RANGE;
 import static com.facebook.presto.spi.function.SqlFunctionVisibility.HIDDEN;
 import static com.facebook.presto.type.DateTimeOperators.modulo24Hour;
-import static com.facebook.presto.util.DateTimeZoneIndex.extractZoneOffsetMinutes;
 import static com.facebook.presto.util.DateTimeZoneIndex.getChronology;
 import static com.facebook.presto.util.DateTimeZoneIndex.getDateTimeZone;
 import static com.facebook.presto.util.DateTimeZoneIndex.packDateTimeWithZone;
@@ -1327,17 +1326,17 @@ public final class DateTimeFunctions
     @Description("time zone minute of the given timestamp")
     @ScalarFunction("timezone_minute")
     @SqlType(StandardTypes.BIGINT)
-    public static long timeZoneMinuteFromTimestampWithTimeZone(@SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long timestampWithTimeZone)
+    public static long timeZoneMinuteFromTimestampWithTimeZone(SqlFunctionProperties properties, @SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long timestampWithTimeZone)
     {
-        return extractZoneOffsetMinutes(timestampWithTimeZone) % 60;
+        return MILLISECONDS.toMinutes(renderingChronology(properties, timestampWithTimeZone).getZone().getOffset(unpackMillisUtc(timestampWithTimeZone))) % 60;
     }
 
     @Description("time zone hour of the given timestamp")
     @ScalarFunction("timezone_hour")
     @SqlType(StandardTypes.BIGINT)
-    public static long timeZoneHourFromTimestampWithTimeZone(@SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long timestampWithTimeZone)
+    public static long timeZoneHourFromTimestampWithTimeZone(SqlFunctionProperties properties, @SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long timestampWithTimeZone)
     {
-        return extractZoneOffsetMinutes(timestampWithTimeZone) / 60;
+        return MILLISECONDS.toHours(renderingChronology(properties, timestampWithTimeZone).getZone().getOffset(unpackMillisUtc(timestampWithTimeZone)));
     }
 
     @SuppressWarnings("fallthrough")
