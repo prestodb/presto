@@ -394,6 +394,7 @@ import static com.facebook.presto.sql.analyzer.TypeSignatureProvider.fromTypes;
 import static com.facebook.presto.sql.planner.ExpressionDeterminismEvaluator.isDeterministic;
 import static com.facebook.presto.sql.planner.ExpressionInterpreter.evaluateConstantExpression;
 import static com.facebook.presto.sql.planner.ExpressionInterpreter.expressionOptimizer;
+import static com.facebook.presto.sql.tree.BooleanLiteral.TRUE_LITERAL;
 import static com.facebook.presto.sql.tree.DereferenceExpression.getQualifiedName;
 import static com.facebook.presto.sql.tree.ExplainFormat.Type.JSON;
 import static com.facebook.presto.sql.tree.ExplainFormat.Type.TEXT;
@@ -3756,7 +3757,10 @@ class StatementAnalyzer
                     }
                 }
 
-                verifyJoinOnConditionReferencesRelatedFields(left, right, expression, node.getRight());
+                // JOIN UNNEST(...) ON TRUE expands each left row; it is not a cross join with a filter
+                if (!(isUnnestRelation(node.getRight()) && TRUE_LITERAL.equals(expression))) {
+                    verifyJoinOnConditionReferencesRelatedFields(left, right, expression, node.getRight());
+                }
                 verifyNoAggregateWindowOrGroupingFunctions(analysis.getFunctionHandles(), functionAndTypeResolver, expression, "JOIN clause");
 
                 analysis.recordSubqueries(node, expressionAnalysis);
@@ -4250,6 +4254,14 @@ class StatementAnalyzer
             analysis.setJoinUsing(node, new Analysis.JoinUsingAnalysis(leftJoinFields, rightJoinFields, leftFields.build(), rightFields.build()));
 
             return createAndAssignScope(node, scope, new RelationType(outputs.build()));
+        }
+
+        private boolean isUnnestRelation(Relation node)
+        {
+            if (node instanceof AliasedRelation) {
+                return isUnnestRelation(((AliasedRelation) node).getRelation());
+            }
+            return node instanceof Unnest;
         }
 
         private boolean isLateralRelation(Relation node)

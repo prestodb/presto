@@ -22,6 +22,8 @@ import com.facebook.presto.common.type.ArrayType;
 import com.facebook.presto.common.type.MapType;
 import com.facebook.presto.common.type.RowType;
 import com.facebook.presto.common.type.Type;
+import com.facebook.presto.expressions.LogicalRowExpressions;
+import com.facebook.presto.metadata.FunctionAndTypeManager;
 import com.facebook.presto.metadata.Metadata;
 import com.facebook.presto.metadata.TableFunctionHandle;
 import com.facebook.presto.spi.ColumnHandle;
@@ -67,7 +69,9 @@ import com.facebook.presto.sql.planner.plan.TableFunctionNode;
 import com.facebook.presto.sql.planner.plan.TableFunctionNode.PassThroughColumn;
 import com.facebook.presto.sql.planner.plan.TableFunctionNode.PassThroughSpecification;
 import com.facebook.presto.sql.planner.plan.TableFunctionNode.TableArgumentProperties;
+import com.facebook.presto.sql.relational.FunctionResolution;
 import com.facebook.presto.sql.tree.AliasedRelation;
+import com.facebook.presto.sql.tree.BooleanLiteral;
 import com.facebook.presto.sql.tree.Cast;
 import com.facebook.presto.sql.tree.CoalesceExpression;
 import com.facebook.presto.sql.tree.ComparisonExpression;
@@ -82,6 +86,7 @@ import com.facebook.presto.sql.tree.Identifier;
 import com.facebook.presto.sql.tree.InPredicate;
 import com.facebook.presto.sql.tree.Intersect;
 import com.facebook.presto.sql.tree.Join;
+import com.facebook.presto.sql.tree.JoinOn;
 import com.facebook.presto.sql.tree.JoinUsing;
 import com.facebook.presto.sql.tree.LambdaArgumentDeclaration;
 import com.facebook.presto.sql.tree.Lateral;
@@ -112,10 +117,11 @@ import com.google.common.collect.UnmodifiableIterator;
 import jakarta.annotation.Nullable;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -124,12 +130,18 @@ import java.util.stream.IntStream;
 
 import static com.facebook.presto.SystemSessionProperties.getCteMaterializationStrategy;
 import static com.facebook.presto.SystemSessionProperties.getQueryAnalyzerTimeout;
+import static com.facebook.presto.common.function.OperatorType.EQUAL;
+import static com.facebook.presto.common.type.BigintType.BIGINT;
+import static com.facebook.presto.common.type.BooleanType.BOOLEAN;
 import static com.facebook.presto.common.type.TypeUtils.isEnumType;
 import static com.facebook.presto.metadata.MetadataUtil.createQualifiedObjectName;
 import static com.facebook.presto.spi.StandardErrorCode.INVALID_PLAN_ERROR;
 import static com.facebook.presto.spi.StandardErrorCode.QUERY_PLANNING_TIMEOUT;
 import static com.facebook.presto.spi.plan.AggregationNode.singleGroupingSet;
 import static com.facebook.presto.spi.plan.ProjectNode.Locality.LOCAL;
+import static com.facebook.presto.spi.relation.SpecialFormExpression.Form.COALESCE;
+import static com.facebook.presto.spi.relation.SpecialFormExpression.Form.IF;
+import static com.facebook.presto.spi.relation.SpecialFormExpression.Form.IS_NULL;
 import static com.facebook.presto.sql.analyzer.ExpressionTreeUtils.createSymbolReference;
 import static com.facebook.presto.sql.analyzer.ExpressionTreeUtils.getSourceLocation;
 import static com.facebook.presto.sql.analyzer.ExpressionTreeUtils.isEqualComparisonExpression;
@@ -138,6 +150,10 @@ import static com.facebook.presto.sql.analyzer.FeaturesConfig.CteMaterialization
 import static com.facebook.presto.sql.analyzer.SemanticExceptions.notSupportedException;
 import static com.facebook.presto.sql.planner.PlannerUtils.newVariable;
 import static com.facebook.presto.sql.planner.TranslateExpressionsUtil.toRowExpression;
+import static com.facebook.presto.sql.relational.Expressions.call;
+import static com.facebook.presto.sql.relational.Expressions.constant;
+import static com.facebook.presto.sql.relational.Expressions.constantNull;
+import static com.facebook.presto.sql.relational.Expressions.specialForm;
 import static com.facebook.presto.sql.tree.Join.Type.INNER;
 import static com.facebook.presto.sql.tree.Join.Type.LEFT;
 import static com.facebook.presto.sql.tree.Join.Type.RIGHT;
@@ -604,10 +620,16 @@ class RelationPlanner
 
         Optional<Unnest> unnest = getUnnest(node.getRight());
         if (unnest.isPresent()) {
-            if (node.getType() != Join.Type.CROSS && node.getType() != Join.Type.IMPLICIT) {
-                throw notSupportedException(unnest.get(), "UNNEST on other than the right side of CROSS JOIN");
+            if (node.getType() == Join.Type.CROSS || node.getType() == Join.Type.IMPLICIT) {
+                return planJoinUnnest(leftPlan, node, unnest.get(), false, context);
             }
-            return planCrossJoinUnnest(leftPlan, node, unnest.get(), context);
+            if (!isJoinOnTrue(node)) {
+                throw notSupportedException(unnest.get(), "UNNEST in conditional JOIN");
+            }
+            // Every row produced by UNNEST comes from exactly one left row, so with ON TRUE
+            // a RIGHT join behaves like an INNER join and a FULL join behaves like a LEFT join.
+            boolean outer = node.getType() == LEFT || node.getType() == Join.Type.FULL;
+            return planJoinUnnest(leftPlan, node, unnest.get(), outer, context);
         }
 
         Optional<Lateral> lateral = getLateral(node.getRight());
@@ -983,7 +1005,25 @@ class RelationPlanner
         return new RelationPlan(planBuilder.getRoot(), analysis.getScope(join), outputVariables);
     }
 
-    private RelationPlan planCrossJoinUnnest(RelationPlan leftPlan, Join joinNode, Unnest node, SqlPlannerContext context)
+    private static boolean isJoinOnTrue(Join join)
+    {
+        return join.getCriteria()
+                .filter(JoinOn.class::isInstance)
+                .map(criteria -> ((JoinOn) criteria).getExpression())
+                .filter(BooleanLiteral.TRUE_LITERAL::equals)
+                .isPresent();
+    }
+
+    /**
+     * Plans {@code CROSS JOIN UNNEST} and the {@code ON TRUE} forms of INNER, LEFT, RIGHT and FULL JOIN UNNEST.
+     * <p>
+     * When {@code outer} is set, a left row whose unnest arguments are all NULL or empty must still produce
+     * one output row, with NULL unnest columns and NULL ordinality. This is planned with a sentinel argument
+     * that is {@code ARRAY[true]} for such rows and NULL otherwise. UNNEST pads shorter arguments with NULLs,
+     * so the sentinel yields exactly one all-NULL row when every other argument is empty and no extra rows
+     * otherwise. The sentinel column is projected away and doubles as the marker that nulls out ordinality.
+     */
+    private RelationPlan planJoinUnnest(RelationPlan leftPlan, Join joinNode, Unnest node, boolean outer, SqlPlannerContext context)
     {
         RelationType unnestOutputDescriptor = analysis.getOutputDescriptor(node);
         // Create variables for the result of unnesting
@@ -1003,7 +1043,7 @@ class RelationPlanner
         ImmutableMap.Builder<VariableReferenceExpression, List<VariableReferenceExpression>> unnestVariables = ImmutableMap.builder();
         UnmodifiableIterator<VariableReferenceExpression> unnestedVariablesIterator = unnestedVariables.iterator();
         // To deal with duplicate expressions in unnest
-        Set<VariableReferenceExpression> usedInputVariables = new HashSet<>();
+        Set<VariableReferenceExpression> usedInputVariables = new LinkedHashSet<>();
         ImmutableMap.Builder<VariableReferenceExpression, VariableReferenceExpression> unnestOutputMappingBuilder = ImmutableMap.builder();
         for (Expression expression : node.getExpressions()) {
             Type type = analysis.getType(expression);
@@ -1038,6 +1078,23 @@ class RelationPlanner
         }
         Optional<VariableReferenceExpression> ordinalityVariable = node.isWithOrdinality() ? Optional.of(unnestedVariablesIterator.next()) : Optional.empty();
         checkState(!unnestedVariablesIterator.hasNext(), "Not all output variables were matched with input variables");
+
+        if (outer) {
+            ArrayType sentinelType = new ArrayType(BOOLEAN);
+            VariableReferenceExpression sentinel = variableAllocator.newVariable(getSourceLocation(node), "unnest_outer_sentinel", sentinelType);
+            VariableReferenceExpression emptyMarker = variableAllocator.newVariable(getSourceLocation(node), "unnest_outer_marker", BOOLEAN);
+            Assignments.Builder sourceAssignments = Assignments.builder();
+            projectNode.getOutputVariables().forEach(variable -> sourceAssignments.put(variable, variable));
+            sourceAssignments.put(sentinel, outerUnnestSentinel(usedInputVariables, sentinelType));
+            ProjectNode sentinelProject = new ProjectNode(idAllocator.getNextId(), projectNode, sourceAssignments.build());
+            unnestVariables.put(sentinel, ImmutableList.of(emptyMarker));
+            // The visible ordinality is computed from the raw one above the UNNEST, so give the raw one its own variable
+            Optional<VariableReferenceExpression> rawOrdinality = ordinalityVariable.map(variable -> variableAllocator.newVariable(variable.getSourceLocation(), "ordinality", BIGINT));
+
+            UnnestNode unnestNode = new UnnestNode(getSourceLocation(node), idAllocator.getNextId(), sentinelProject, leftPlan.getFieldMappings(), unnestVariables.build(), rawOrdinality);
+            ProjectNode outerProject = projectOuterUnnest(unnestedVariables, unnestOutputMappingBuilder.build(), unnestNode, ordinalityVariable, emptyMarker);
+            return new RelationPlan(outerProject, analysis.getScope(joinNode), outerProject.getOutputVariables());
+        }
 
         UnnestNode unnestNode = new UnnestNode(getSourceLocation(node), idAllocator.getNextId(), projectNode, leftPlan.getFieldMappings(), unnestVariables.build(), ordinalityVariable);
         // If there are duplicate items, we need to add a projection node to project the output of skipped duplicates
@@ -1079,6 +1136,63 @@ class RelationPlanner
         // Finally add ordinalityVariable
         if (unnestNode.getOrdinalityVariable().isPresent()) {
             projections.put(unnestNode.getOrdinalityVariable().get(), unnestNode.getOrdinalityVariable().get());
+        }
+        return new ProjectNode(idAllocator.getNextId(), unnestNode, projections.build());
+    }
+
+    /**
+     * Returns {@code IF(all arguments are NULL or empty, ARRAY[true], NULL)}.
+     */
+    private RowExpression outerUnnestSentinel(Collection<VariableReferenceExpression> unnestInputs, ArrayType sentinelType)
+    {
+        FunctionAndTypeManager functionAndTypeManager = metadata.getFunctionAndTypeManager();
+        FunctionResolution functionResolution = new FunctionResolution(functionAndTypeManager.getFunctionAndTypeResolver());
+        // cardinality(NULL) is NULL, so COALESCE treats a NULL argument as empty
+        List<RowExpression> emptyChecks = unnestInputs.stream()
+                .map(input -> (RowExpression) specialForm(
+                        COALESCE,
+                        BOOLEAN,
+                        call(
+                                EQUAL.name(),
+                                functionResolution.comparisonFunction(EQUAL, BIGINT, BIGINT),
+                                BOOLEAN,
+                                call(functionAndTypeManager, "cardinality", BIGINT, input),
+                                constant(0L, BIGINT)),
+                        constant(true, BOOLEAN)))
+                .collect(toImmutableList());
+        return specialForm(
+                IF,
+                sentinelType,
+                LogicalRowExpressions.and(emptyChecks),
+                call("ARRAY", functionResolution.arrayConstructor(ImmutableList.of(BOOLEAN)), sentinelType, constant(true, BOOLEAN)),
+                constantNull(sentinelType));
+    }
+
+    /**
+     * Projects the outputs of an outer UNNEST in scope order, drops the sentinel column, and sets ordinality
+     * to NULL on the row added for empty arguments.
+     */
+    private ProjectNode projectOuterUnnest(
+            List<VariableReferenceExpression> unnestedVariables,
+            Map<VariableReferenceExpression, VariableReferenceExpression> duplicateUnnestOutputMapping,
+            UnnestNode unnestNode,
+            Optional<VariableReferenceExpression> ordinality,
+            VariableReferenceExpression emptyMarker)
+    {
+        Assignments.Builder projections = Assignments.builder();
+        unnestNode.getReplicateVariables().forEach(variable -> projections.put(variable, variable));
+        for (VariableReferenceExpression unnestedVariable : unnestedVariables) {
+            if (ordinality.isPresent() && ordinality.get().equals(unnestedVariable)) {
+                continue;
+            }
+            projections.put(unnestedVariable, duplicateUnnestOutputMapping.getOrDefault(unnestedVariable, unnestedVariable));
+        }
+        if (ordinality.isPresent()) {
+            VariableReferenceExpression rawOrdinality = unnestNode.getOrdinalityVariable()
+                    .orElseThrow(() -> new IllegalStateException("UNNEST WITH ORDINALITY has no ordinality output"));
+            projections.put(
+                    ordinality.get(),
+                    specialForm(IF, BIGINT, specialForm(IS_NULL, BOOLEAN, emptyMarker), rawOrdinality, constantNull(BIGINT)));
         }
         return new ProjectNode(idAllocator.getNextId(), unnestNode, projections.build());
     }
