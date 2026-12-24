@@ -694,6 +694,16 @@ one or a few queries at a time.
 
 The corresponding session property is :ref:`admin/properties-session:\`\`task_concurrency\`\``.
 
+``reactor.netty-http-client-enabled``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``boolean``
+* **Default value:** ``false``
+
+Enables the Reactor Netty HTTP client for communication between the coordinator
+and workers. Set this property to ``true`` on the coordinator. This client is
+required for HTTP/2 communication between the coordinator and workers.
+
 ``task.http-response-threads``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
