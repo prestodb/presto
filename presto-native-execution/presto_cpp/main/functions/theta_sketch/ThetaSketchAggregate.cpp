@@ -42,6 +42,12 @@ class ThetaSketchAggregate {
 
   static constexpr bool default_null_behavior_ = false;
 
+  // Masked-out rows get a null intermediate result, which combine() skips.
+  static bool fillEmptyIntermediate(
+      velox::exec::out_type<IntermediateType>& /*out*/) {
+    return false;
+  }
+
   static bool toIntermediate(
       velox::exec::out_type<IntermediateType>& out,
       velox::exec::optional_arg_type<T> in) {
