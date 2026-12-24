@@ -124,12 +124,12 @@ public class TestIcebergDerivedColumn
     {
         try {
             assertUpdate("CREATE TABLE test2 (c1 BIGINT, c2 VARCHAR, c2_derived VARCHAR AS lower(c2), " +
-                    " c1_derived decimal(19,2) AS (CAST(c1 AS decimal) * DECIMAL '10.5') PERSISTENT)");
+                    " c1_derived decimal(19,2) AS (CAST(c1 AS decimal(15,0)) * DECIMAL '10.5') PERSISTENT)");
             assertUpdate("INSERT INTO test2 VALUES (123, 'B', 'b', 1291.5), (120, 'C', 'c', 1260.0)", 2);
-            assertTableProperties("test2", ImmutableMap.of("c2_derived", "\"lower\"(c2)", "c1_derived", "(CAST(c1 AS decimal) * DECIMAL '10.5')"));
+            assertTableProperties("test2", ImmutableMap.of("c2_derived", "\"lower\"(c2)", "c1_derived", "(CAST(c1 AS decimal(15,0)) * DECIMAL '10.5')"));
             // After deleting the derived column,
             assertUpdate("ALTER TABLE test2 DROP COLUMN c2_derived");
-            assertTableProperties("test2", ImmutableMap.of("c1_derived", "(CAST(c1 AS decimal) * DECIMAL '10.5')"));
+            assertTableProperties("test2", ImmutableMap.of("c1_derived", "(CAST(c1 AS decimal(15,0)) * DECIMAL '10.5')"));
             assertUpdate("ALTER TABLE test2 DROP COLUMN c1_derived");
             assertTableProperties("test2", ImmutableMap.of());
             assertUpdate("ALTER TABLE test2 ADD COLUMN c2_derived VARCHAR GENERATED ALWAYS AS lower(c2) PERSISTENT");
@@ -145,13 +145,13 @@ public class TestIcebergDerivedColumn
     {
         try {
             assertUpdate("CREATE TABLE test2 (c1 BIGINT, c2 VARCHAR, c2_derived VARCHAR AS lower(c2), " +
-                    " c1_derived decimal(19,2) AS (CAST(c1 AS decimal) * DECIMAL '10.5') PERSISTENT)");
+                    " c1_derived decimal(19,2) AS (CAST(c1 AS decimal(15,0)) * DECIMAL '10.5') PERSISTENT)");
             assertUpdate("INSERT INTO test2 VALUES (123, 'B', 'b', 1291.5), (120, 'C', 'c', 1260.0)", 2);
-            assertTableProperties("test2", ImmutableMap.of("c2_derived", "\"lower\"(c2)", "c1_derived", "(CAST(c1 AS decimal) * DECIMAL '10.5')"));
+            assertTableProperties("test2", ImmutableMap.of("c2_derived", "\"lower\"(c2)", "c1_derived", "(CAST(c1 AS decimal(15,0)) * DECIMAL '10.5')"));
             assertUpdate("ALTER TABLE test2 RENAME COLUMN c2_derived TO c2_derived2");
-            assertTableProperties("test2", ImmutableMap.of("c2_derived2", "\"lower\"(c2)", "c1_derived", "(CAST(c1 AS decimal) * DECIMAL '10.5')"));
+            assertTableProperties("test2", ImmutableMap.of("c2_derived2", "\"lower\"(c2)", "c1_derived", "(CAST(c1 AS decimal(15,0)) * DECIMAL '10.5')"));
             assertUpdate("ALTER TABLE test2 DROP COLUMN c2_derived2");
-            assertTableProperties("test2", ImmutableMap.of("c1_derived", "(CAST(c1 AS decimal) * DECIMAL '10.5')"));
+            assertTableProperties("test2", ImmutableMap.of("c1_derived", "(CAST(c1 AS decimal(15,0)) * DECIMAL '10.5')"));
             assertUpdate("ALTER TABLE test2 DROP COLUMN c1_derived");
             assertTableProperties("test2", ImmutableMap.of());
             assertUpdate("ALTER TABLE test2 ADD COLUMN c2_derived VARCHAR GENERATED ALWAYS AS lower(c2) PERSISTENT");
@@ -167,11 +167,11 @@ public class TestIcebergDerivedColumn
     {
         try {
             assertUpdate("CREATE TABLE test2 (c1 BIGINT, c2 VARCHAR, c2_derived VARCHAR AS lower(c2), " +
-                    " c1_derived decimal(12,2) AS (CAST(c1 AS decimal) * DECIMAL '10.5') PERSISTENT)");
+                    " c1_derived decimal(12,2) AS (CAST(c1 AS decimal(8,0)) * DECIMAL '10.5') PERSISTENT)");
             assertUpdate("INSERT INTO test2 VALUES (123, 'B', 'b', 1291.5), (120, 'C', 'c', 1260.0)", 2);
-            assertTableProperties("test2", ImmutableMap.of("c2_derived", "\"lower\"(c2)", "c1_derived", "(CAST(c1 AS decimal) * DECIMAL '10.5')"));
+            assertTableProperties("test2", ImmutableMap.of("c2_derived", "\"lower\"(c2)", "c1_derived", "(CAST(c1 AS decimal(8,0)) * DECIMAL '10.5')"));
             assertUpdate("ALTER TABLE test2 ALTER COLUMN c1_derived SET DATA TYPE DECIMAL(19,2)");
-            assertTableProperties("test2", ImmutableMap.of("c2_derived", "\"lower\"(c2)", "c1_derived", "(CAST(c1 AS decimal) * DECIMAL '10.5')"));
+            assertTableProperties("test2", ImmutableMap.of("c2_derived", "\"lower\"(c2)", "c1_derived", "(CAST(c1 AS decimal(8,0)) * DECIMAL '10.5')"));
             Session txnSession = assertStartTransaction(session, "START TRANSACTION");
             DerivedColumnSpecList derivedColumnSpecList = IcebergTableProperties.getDerivedColumnSpec(getConnectorTableMetadata("test2", txnSession).getProperties());
             Optional<DerivedColumnSpec> derivedColumnSpec = derivedColumnSpecList.getDerivedColumnSpecs().stream().filter(x -> x.getDerivedColumnName().equals("c1_derived")).findFirst();
@@ -179,7 +179,7 @@ public class TestIcebergDerivedColumn
             assertEquals(derivedColumnSpec.get().getDerivedColumnReturnType(), "decimal(19,2)");
             assertEndTransaction(txnSession, "commit");
             assertUpdate("ALTER TABLE test2 RENAME COLUMN c1_derived TO c1_derived2");
-            assertTableProperties("test2", ImmutableMap.of("c2_derived", "\"lower\"(c2)", "c1_derived2", "(CAST(c1 AS decimal) * DECIMAL '10.5')"));
+            assertTableProperties("test2", ImmutableMap.of("c2_derived", "\"lower\"(c2)", "c1_derived2", "(CAST(c1 AS decimal(8,0)) * DECIMAL '10.5')"));
         }
         finally {
             assertUpdate("DROP TABLE IF EXISTS test2");
@@ -227,18 +227,106 @@ public class TestIcebergDerivedColumn
     public void testMixedCaseIdentifiersOnDerivedColumn()
     {
         try {
-            assertUpdate("CREATE TABLE Test2 (Col1 BIGINT, Col2 VARCHAR, Col1_Derived decimal(13,1) AS (CAST(Col1 AS decimal) * DECIMAL '10.5') PERSISTENT)");
+            assertUpdate("CREATE TABLE Test2 (Col1 BIGINT, Col2 VARCHAR, Col1_Derived decimal(13,1) AS (CAST(Col1 AS decimal(10,0)) * DECIMAL '10.5') PERSISTENT)");
             assertUpdate("INSERT INTO Test2 VALUES (123, 'B', 123 * 10.5), (120, 'C', 120 * 10.5)", 2);
             assertUpdate("ALTER TABLE Test2 ADD COLUMN Col2_derived VARCHAR AS lower(Col2) PERSISTENT");
-            assertTableProperties("Test2", ImmutableMap.of("col1_derived", "(CAST(Col1 AS decimal) * DECIMAL '10.5')", "col2_derived", "\"lower\"(Col2)"));
+            assertTableProperties("Test2", ImmutableMap.of("col1_derived", "(CAST(Col1 AS decimal(10,0)) * DECIMAL '10.5')", "col2_derived", "\"lower\"(Col2)"));
             // After renaming the derived column,
             assertUpdate("ALTER TABLE Test2 RENAME COLUMN Col1_Derived TO c1_Derived2");
-            assertTableProperties("Test2", ImmutableMap.of("c1_derived2", "(CAST(Col1 AS decimal) * DECIMAL '10.5')", "col2_derived", "\"lower\"(Col2)"));
+            assertTableProperties("Test2", ImmutableMap.of("c1_derived2", "(CAST(Col1 AS decimal(10,0)) * DECIMAL '10.5')", "col2_derived", "\"lower\"(Col2)"));
             assertUpdate("ALTER TABLE Test2 DROP COLUMN c1_Derived2");
             assertTableProperties("Test2", ImmutableMap.of("col2_derived", "\"lower\"(Col2)"));
         }
         finally {
             assertUpdate("DROP TABLE IF EXISTS Test2");
+        }
+    }
+
+    @Test
+    public void testCreateTableWithInvalidDerivedColumnFails()
+    {
+        assertQueryFails("CREATE TABLE test_invalid (c1 BIGINT, c2 VARCHAR, d VARCHAR AS lower(missing))",
+                ".*Derived column 'd': Column 'missing' cannot be resolved");
+        assertQueryFails("CREATE TABLE test_invalid (c1 BIGINT, c2 VARCHAR, d DOUBLE AS c1 * random())",
+                ".*Derived column 'd': expression must be deterministic, but it uses random");
+        assertQueryFails("CREATE TABLE test_invalid (c1 BIGINT, c2 VARCHAR, d BIGINT AS lower(c2))",
+                ".*Derived column 'd' is of type bigint, but its expression is of type varchar");
+        // bigint * 10.5 does not fit decimal(19,2), so the column could not be populated with its expression
+        assertQueryFails("CREATE TABLE test_invalid (c1 BIGINT, d decimal(19,2) AS c1 * 10.5)",
+                ".*Derived column 'd' is of type decimal\\(19,2\\), but its expression is of type .*");
+        assertQueryFails("CREATE TABLE test_invalid (c1 BIGINT, c2 VARCHAR, d VARCHAR AS lower(c2) VIRTUAL)",
+                ".*Derived column 'd': VIRTUAL derived columns are not supported");
+        assertQueryFails("CREATE TABLE test_invalid (c1 BIGINT, c2 VARCHAR, d1 VARCHAR AS lower(c2), d2 VARCHAR AS upper(d1))",
+                ".*Derived column 'd2': expression cannot reference derived column 'd1'");
+        assertFalse(getQueryRunner().tableExists(getSession(), "test_invalid"));
+    }
+
+    @Test
+    public void testAddInvalidDerivedColumnFails()
+    {
+        try {
+            assertUpdate("CREATE TABLE test_add_invalid (c1 BIGINT, c2 VARCHAR, c2_lower VARCHAR AS lower(c2))");
+            assertQueryFails("ALTER TABLE test_add_invalid ADD COLUMN d VARCHAR AS upper(c2_lower)",
+                    ".*Derived column 'd': expression cannot reference derived column 'c2_lower'");
+            assertQueryFails("ALTER TABLE test_add_invalid ADD COLUMN d BIGINT AS count(c1)",
+                    ".*Derived column 'd': expression cannot contain aggregations, window functions or grouping operations: .*");
+            assertQueryFails("ALTER TABLE test_add_invalid ADD COLUMN d VARCHAR AS \"$path\"",
+                    ".*Derived column 'd': Column '\\$path' cannot be resolved");
+            // assertTableProperties finds the table through a scan, which an empty table does not have
+            assertUpdate("INSERT INTO test_add_invalid VALUES (1, 'B', 'b')", 1);
+            assertTableProperties("test_add_invalid", ImmutableMap.of("c2_lower", "\"lower\"(c2)"));
+        }
+        finally {
+            assertUpdate("DROP TABLE IF EXISTS test_add_invalid");
+        }
+    }
+
+    @Test
+    public void testChangingColumnsReferencedByDerivedColumnsFails()
+    {
+        try {
+            assertUpdate("CREATE TABLE test_dependents (c0 INTEGER, c1 BIGINT, c2 VARCHAR, info ROW(name VARCHAR), " +
+                    "c0_next BIGINT AS c0 + 1, c2_lower VARCHAR AS lower(c2), info_name VARCHAR AS upper(info.name))");
+
+            assertQueryFails("ALTER TABLE test_dependents DROP COLUMN c2",
+                    ".*Cannot drop column 'c2': derived column 'c2_lower' depends on it");
+            assertQueryFails("ALTER TABLE test_dependents RENAME COLUMN c2 TO c3",
+                    ".*Cannot rename column 'c2': derived column 'c2_lower' depends on it");
+            assertQueryFails("ALTER TABLE test_dependents ALTER COLUMN c0 SET DATA TYPE BIGINT",
+                    ".*Cannot change the type of column 'c0': derived column 'c0_next' depends on it");
+            assertQueryFails("ALTER TABLE test_dependents ADD COLUMN info.score INTEGER",
+                    ".*Cannot alter nested fields of column 'info': derived column 'info_name' depends on it");
+            assertQueryFails("ALTER TABLE test_dependents DROP COLUMN info.name",
+                    ".*Cannot alter nested fields of column 'info': derived column 'info_name' depends on it");
+
+            // A column that no derived column depends on can still change
+            assertUpdate("ALTER TABLE test_dependents RENAME COLUMN c1 TO c1_renamed");
+
+            // So can a column once the derived columns that depend on it are dropped
+            assertUpdate("ALTER TABLE test_dependents DROP COLUMN c2_lower");
+            assertUpdate("ALTER TABLE test_dependents RENAME COLUMN c2 TO c3");
+            assertUpdate("ALTER TABLE test_dependents DROP COLUMN c0_next");
+            assertUpdate("ALTER TABLE test_dependents ALTER COLUMN c0 SET DATA TYPE BIGINT");
+            assertUpdate("INSERT INTO test_dependents (c0, c3, info, info_name) VALUES (1, 'a', CAST(ROW('n') AS ROW(name VARCHAR)), 'N')", 1);
+            assertTableProperties("test_dependents", ImmutableMap.of("info_name", "\"upper\"(info.name)"));
+        }
+        finally {
+            assertUpdate("DROP TABLE IF EXISTS test_dependents");
+        }
+    }
+
+    @Test
+    public void testCreateTableLikeCopiesDerivedColumns()
+    {
+        try {
+            assertUpdate("CREATE TABLE test_like_source (c1 BIGINT, c2 VARCHAR, c2_lower VARCHAR AS lower(c2))");
+            assertUpdate("CREATE TABLE test_like_target (LIKE test_like_source)");
+            assertUpdate("INSERT INTO test_like_target VALUES (1, 'B', 'b')", 1);
+            assertTableProperties("test_like_target", ImmutableMap.of("c2_lower", "\"lower\"(c2)"));
+        }
+        finally {
+            assertUpdate("DROP TABLE IF EXISTS test_like_target");
+            assertUpdate("DROP TABLE IF EXISTS test_like_source");
         }
     }
 
@@ -249,7 +337,7 @@ public class TestIcebergDerivedColumn
     public void testSetPropertyIsAllowedForAddDerivedColumn()
     {
         try {
-            assertUpdate("CREATE TABLE Test2 (Col1 BIGINT, Col2 VARCHAR, Col1_Derived decimal(13,1) AS (CAST(Col1 AS decimal) * DECIMAL '10.5') PERSISTENT)");
+            assertUpdate("CREATE TABLE Test2 (Col1 BIGINT, Col2 VARCHAR, Col1_Derived decimal(13,1) AS (CAST(Col1 AS decimal(10,0)) * DECIMAL '10.5') PERSISTENT)");
             assertUpdate("INSERT INTO Test2 VALUES (123, 'B', 123 * 10.5), (120, 'C', 120 * 10.5)", 2);
             assertUpdate(format("ALTER TABLE IF EXISTS Test2 SET PROPERTIES (\"%s\" = JSON '%s')", DERIVED_COLUMN_EXPRESSION_SPEC, DERIVED_COL_EMPTY_SPEC));
             MaterializedResult result = computeActual("SHOW CREATE TABLE Test2");

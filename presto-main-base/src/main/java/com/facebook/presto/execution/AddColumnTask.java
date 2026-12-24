@@ -34,6 +34,7 @@ import com.facebook.presto.sql.tree.ColumnDefinition;
 import com.facebook.presto.sql.tree.Expression;
 import com.facebook.presto.sql.tree.Identifier;
 import com.facebook.presto.transaction.TransactionManager;
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.util.concurrent.ListenableFuture;
 
@@ -51,6 +52,9 @@ import static com.facebook.presto.spi.ColumnMetadata.DEFAULT_VALUE_PROPERTY;
 import static com.facebook.presto.spi.connector.ConnectorCapabilities.NOT_NULL_COLUMN_CONSTRAINT;
 import static com.facebook.presto.spi.connector.ConnectorCapabilities.SUPPORTS_UNKNOWN_COLUMN_TYPE;
 import static com.facebook.presto.sql.NodeUtils.mapFromProperties;
+import static com.facebook.presto.sql.analyzer.DerivedColumnAnalyzer.checkCanAlterNestedFields;
+import static com.facebook.presto.sql.analyzer.DerivedColumnAnalyzer.supportsDerivedColumns;
+import static com.facebook.presto.sql.analyzer.DerivedColumnAnalyzer.validateDerivedColumn;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.COLUMN_ALREADY_EXISTS;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.MISSING_TABLE;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.NOT_SUPPORTED;
@@ -93,7 +97,7 @@ public class AddColumnTask
         List<String> nameParts = element.getName().getParts();
 
         if (nameParts.size() == 1) {
-            return executeAddColumn(statement, metadata, accessControl, session, parameters, tableName, tableHandle.get(), element);
+            return executeAddColumn(statement, metadata, accessControl, session, parameters, tableName, tableHandle.get(), element, warningCollector);
         }
         return executeAddField(statement, metadata, accessControl, session, tableName, tableHandle.get(), element);
     }
@@ -106,7 +110,8 @@ public class AddColumnTask
             List<Expression> parameters,
             QualifiedObjectName tableName,
             TableHandle tableHandle,
-            ColumnDefinition element)
+            ColumnDefinition element,
+            WarningCollector warningCollector)
     {
         accessControl.checkCanAddColumns(session.getRequiredTransactionId(), session.getIdentity(), session.getAccessControlContext(), tableName);
 
@@ -168,6 +173,17 @@ public class AddColumnTask
                 .setProperties(columnProperties)
                 .setDerivedColumnSpec(derivedColumnSpec)
                 .build();
+
+        if (derivedColumnSpec.isPresent()) {
+            if (!supportsDerivedColumns(session, metadata, connectorId)) {
+                throw new SemanticException(NOT_SUPPORTED, element, "Catalog '%s' does not support derived columns", connectorId.getCatalogName());
+            }
+            List<ColumnMetadata> tableColumns = ImmutableList.<ColumnMetadata>builder()
+                    .addAll(metadata.getTableMetadata(session, tableHandle).getColumns())
+                    .add(column)
+                    .build();
+            validateDerivedColumn(session, metadata, tableName.getCatalogName(), column, tableColumns, element, warningCollector);
+        }
 
         ColumnPosition position = statement.getPosition()
                 .map(p -> toConnectorColumnPosition(p, statement, metadata, session, tableName.getCatalogName(), tableHandle, columnHandles))
@@ -243,6 +259,10 @@ public class AddColumnTask
                 .collect(toImmutableList());
         String fieldName = metadata.normalizeIdentifier(session, tableName.getCatalogName(),
                 originalParts.get(originalParts.size() - 1));
+
+        if (supportsDerivedColumns(session, metadata, tableHandle.getConnectorId())) {
+            checkCanAlterNestedFields(session, metadata, tableName.getCatalogName(), metadata.getTableMetadata(session, tableHandle).getColumns(), parentPath.get(0), statement);
+        }
 
         metadata.addField(session, tableHandle, parentPath, fieldName, type, statement.isColumnNotExists());
 
