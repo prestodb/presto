@@ -172,8 +172,10 @@ class MaterializedOutputBuffer {
   /// and calls writer->noMoreData(true).
   void noMoreData();
 
-  /// Abort — clears buffers and calls writer->noMoreData(false).
-  void abort();
+  /// Abort — clears buffers and calls writer->noMoreData(false). Returns true
+  /// only for the call that performed the abort, after the writer has shut
+  /// down; later calls return false immediately.
+  bool abort();
 
   State state() const {
     return state_;
@@ -196,6 +198,10 @@ class MaterializedOutputBuffer {
   /// Returns combined writer + buffer stats with typed units
   /// (kBytes, kNone). Only meaningful after close.
   folly::F14FastMap<std::string, velox::RuntimeMetric> stats() const;
+
+  /// Returns true for exactly one caller. The buffer and its writer are shared
+  /// by every driver of the task, so only that caller publishes stats().
+  bool tryClaimStatsReport() noexcept;
 
   /// Drains at the high watermark, then parks until below the low watermark.
   velox::exec::BlockingReason isBlocked(velox::ContinueFuture* future);
@@ -359,6 +365,8 @@ class MaterializedOutputBuffer {
   // Per-partition buffers. Each PartitionBuffer has a lock-free queue and a
   // single-flusher CAS gate that serializes drains for that partition.
   std::vector<std::unique_ptr<PartitionBuffer>> partitionBuffers_;
+
+  std::atomic<bool> statsReportClaimed_{false};
 
   // Stats counters.
   std::atomic_int64_t drainedBytes_{0};

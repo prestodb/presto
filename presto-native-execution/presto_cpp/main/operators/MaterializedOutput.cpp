@@ -516,9 +516,15 @@ void MaterializedOutput::close() {
   if (!finished_) {
     // If finish() was never called via noMoreInput(), we are on the error
     // path. Abort the buffer instead of attempting to flush.
-    buffer_->abort();
+    // Only the driver that performed the abort reports stats, so the writer
+    // has shut down before they are read.
+    const bool aborted = buffer_->abort();
+    reportsBufferStats_ =
+        reportsBufferStats_ || (aborted && buffer_->tryClaimStatsReport());
   }
-  recordBufferStats();
+  if (reportsBufferStats_) {
+    recordBufferStats();
+  }
   Operator::close();
 }
 
@@ -537,6 +543,7 @@ void MaterializedOutput::finish() {
       planNodeId(), driverCtx->driver, &peerFuture, peerPromises, peers);
 
   if (isLast) {
+    reportsBufferStats_ = buffer_->tryClaimStatsReport();
     buffer_->noMoreData();
     for (auto& promise : peerPromises) {
       promise.setValue();
