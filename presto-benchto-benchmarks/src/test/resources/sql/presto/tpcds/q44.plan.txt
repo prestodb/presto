@@ -14,13 +14,11 @@ local exchange (GATHER, SINGLE, [])
                                                     scan store_sales
                                     local exchange (GATHER, SINGLE, [])
                                         remote exchange (REPLICATE, BROADCAST, [])
-                                            local exchange (GATHER, SINGLE, [])
-                                                remote exchange (GATHER, SINGLE, [])
-                                                    final aggregation over (ss_store_sk_13)
-                                                        local exchange (GATHER, SINGLE, [])
-                                                            remote exchange (REPARTITION, HASH, [ss_store_sk_13])
-                                                                partial aggregation over (ss_store_sk_13)
-                                                                    scan store_sales
+                                            final aggregation over (ss_store_sk_13)
+                                                local exchange (GATHER, SINGLE, [])
+                                                    remote exchange (GATHER, SINGLE, [])
+                                                        partial aggregation over (ss_store_sk_13)
+                                                            scan store_sales
                     local exchange (GATHER, SINGLE, [])
                         remote exchange (REPARTITION, HASH, [rank_131])
                             local exchange (GATHER, SINGLE, [])
@@ -33,13 +31,11 @@ local exchange (GATHER, SINGLE, [])
                                                         scan store_sales
                                         local exchange (GATHER, SINGLE, [])
                                             remote exchange (REPLICATE, BROADCAST, [])
-                                                local exchange (GATHER, SINGLE, [])
-                                                    remote exchange (GATHER, SINGLE, [])
-                                                        final aggregation over (ss_store_sk_98)
-                                                            local exchange (GATHER, SINGLE, [])
-                                                                remote exchange (REPARTITION, HASH, [ss_store_sk_98])
-                                                                    partial aggregation over (ss_store_sk_98)
-                                                                        scan store_sales
+                                                final aggregation over (ss_store_sk_98)
+                                                    local exchange (GATHER, SINGLE, [])
+                                                        remote exchange (GATHER, SINGLE, [])
+                                                            partial aggregation over (ss_store_sk_98)
+                                                                scan store_sales
                 local exchange (GATHER, SINGLE, [])
                     remote exchange (REPLICATE, BROADCAST, [])
                         scan item
