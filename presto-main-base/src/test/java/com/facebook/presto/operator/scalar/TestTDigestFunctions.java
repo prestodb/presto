@@ -43,6 +43,7 @@ import static com.facebook.presto.common.type.IntegerType.INTEGER;
 import static com.facebook.presto.common.type.TDigestParametricType.TDIGEST;
 import static com.facebook.presto.common.type.TypeSignature.parseTypeSignature;
 import static com.facebook.presto.operator.scalar.TDigestFunctions.TDIGEST_CENTROIDS_ROW_TYPE;
+import static com.facebook.presto.spi.StandardErrorCode.INVALID_FUNCTION_ARGUMENT;
 import static com.facebook.presto.tdigest.TDigest.createTDigest;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static io.airlift.slice.Slices.wrappedBuffer;
@@ -499,6 +500,34 @@ public class TestTDigestFunctions
                 sql,
                 TDIGEST_DOUBLE,
                 SqlVarbinary.class);
+    }
+
+    @Test
+    public void testConstructTDigestSizeMismatch()
+    {
+        functionAssertions.assertInvalidFunction(
+                "construct_tdigest(ARRAY[1.0], ARRAY[1.0, 2.0], 100.0, 1.0, 1.0, 1.0, 1)",
+                INVALID_FUNCTION_ARGUMENT,
+                "centroid means and weights must have the same size; got 1 means and 2 weights");
+    }
+
+    @Test
+    public void testConstructTDigestFromDestructuredCompressedDigest()
+    {
+        TDigest tDigest = createTDigest(STANDARD_COMPRESSION_FACTOR);
+        for (int i = 0; i < NUMBER_OF_ENTRIES; i++) {
+            tDigest.add(i);
+        }
+
+        // count is the total weight, which is larger than the number of centroids once the digest is compressed
+        String destructured = format("destructure_tdigest(%s)", toSqlString(tDigest));
+        String roundTrip = format(
+                "destructure_tdigest(construct_tdigest(%1$s.centroid_means, CAST(%1$s.centroid_weights AS array(double)), %1$s.compression, %1$s.min, %1$s.max, %1$s.sum, %1$s.count))",
+                destructured);
+
+        functionAssertions.assertFunction(format("%s.centroid_means = %s.centroid_means", roundTrip, destructured), BOOLEAN, true);
+        functionAssertions.assertFunction(format("%s.centroid_weights = %s.centroid_weights", roundTrip, destructured), BOOLEAN, true);
+        functionAssertions.assertFunction(format("%s.count", roundTrip), BIGINT, (long) NUMBER_OF_ENTRIES);
     }
 
     @Test
