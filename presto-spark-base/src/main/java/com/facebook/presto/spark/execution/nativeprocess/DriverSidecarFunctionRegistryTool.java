@@ -62,6 +62,9 @@ public class DriverSidecarFunctionRegistryTool
     private final MetadataSidecarProcessFactory sidecarProcessFactory;
 
     private volatile UdfFunctionSignatureMap cachedSignatureMap;
+    // Derived from cachedSignatureMap with it. The planner asks for these names whenever it
+    // applies a rule that looks for RPC calls, so they are not recomputed per call.
+    private volatile Set<String> cachedRpcFunctionNames;
 
     @Inject
     public DriverSidecarFunctionRegistryTool(
@@ -86,19 +89,31 @@ public class DriverSidecarFunctionRegistryTool
     @Override
     public Set<String> getRpcFunctionNames()
     {
-        return getCachedSignatureMap().getUDFSignatureMap().entrySet().stream()
-                .filter(entry -> entry.getValue().stream().anyMatch(JsonBasedUdfFunctionMetadata::getIsRpcFunction))
-                .map(Map.Entry::getKey)
-                .map(name -> name.toLowerCase(Locale.ENGLISH))
-                .collect(toImmutableSet());
+        Set<String> names = cachedRpcFunctionNames;
+        if (names == null) {
+            getCachedSignatureMap();
+            names = cachedRpcFunctionNames;
+        }
+        return names;
     }
 
     private synchronized UdfFunctionSignatureMap getCachedSignatureMap()
     {
         if (cachedSignatureMap == null) {
-            cachedSignatureMap = fetchFromSidecar();
+            UdfFunctionSignatureMap signatureMap = fetchFromSidecar();
+            cachedRpcFunctionNames = rpcFunctionNames(signatureMap);
+            cachedSignatureMap = signatureMap;
         }
         return cachedSignatureMap;
+    }
+
+    private static Set<String> rpcFunctionNames(UdfFunctionSignatureMap signatureMap)
+    {
+        return signatureMap.getUDFSignatureMap().entrySet().stream()
+                .filter(entry -> entry.getValue().stream().anyMatch(JsonBasedUdfFunctionMetadata::getIsRpcFunction))
+                .map(Map.Entry::getKey)
+                .map(name -> name.toLowerCase(Locale.ENGLISH))
+                .collect(toImmutableSet());
     }
 
     private UdfFunctionSignatureMap fetchFromSidecar()
