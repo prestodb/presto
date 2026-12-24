@@ -791,6 +791,7 @@ public class PlanOptimizers
                         statsCalculator,
                         estimatedExchangesCostCalculator,
                         ImmutableSet.of(new RewriteAggregationIfToFilter(metadata.getFunctionAndTypeManager()))),
+                MetadataQueryOptimizer.partitionBoundsOnly(metadata, expressionOptimizerManager),
                 predicatePushDown,
                 new IterativeOptimizer(
                         metadata,

@@ -640,6 +640,28 @@ public class SemiTransactionalHiveMetastore
         return doGetPartitionNames(metastoreContext, hiveTableHandle, effectivePredicate);
     }
 
+    public synchronized Optional<Map<String, PartitionColumnExtrema>> getPartitionColumnExtrema(
+            MetastoreContext metastoreContext,
+            HiveTableHandle hiveTableHandle,
+            List<String> columnNames,
+            Map<Column, Domain> partitionPredicates)
+    {
+        checkReadable();
+        if (getTableSource(hiveTableHandle.getSchemaName(), hiveTableHandle.getTableName()) != TableSource.PRE_EXISTING_TABLE) {
+            return Optional.empty();
+        }
+        Map<List<String>, Action<PartitionAndMore>> partitionActionsOfTable = partitionActions.get(hiveTableHandle.getSchemaTableName());
+        if (partitionActionsOfTable != null && !partitionActionsOfTable.isEmpty()) {
+            return Optional.empty();
+        }
+        return delegate.getPartitionColumnExtrema(
+                metastoreContext,
+                hiveTableHandle.getSchemaName(),
+                hiveTableHandle.getTableName(),
+                columnNames,
+                partitionPredicates);
+    }
+
     @GuardedBy("this")
     private Optional<List<PartitionNameWithVersion>> doGetPartitionNames(
             MetastoreContext metastoreContext,
