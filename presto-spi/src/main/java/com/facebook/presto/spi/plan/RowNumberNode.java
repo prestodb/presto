@@ -11,27 +11,26 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.facebook.presto.sql.planner.plan;
+package com.facebook.presto.spi.plan;
 
 import com.facebook.presto.spi.SourceLocation;
-import com.facebook.presto.spi.plan.PlanNode;
-import com.facebook.presto.spi.plan.PlanNodeId;
 import com.facebook.presto.spi.relation.VariableReferenceExpression;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
-import com.google.common.collect.ImmutableList;
 import com.google.errorprone.annotations.Immutable;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
-import static com.google.common.base.Preconditions.checkState;
-import static com.google.common.collect.MoreCollectors.onlyElement;
+import static com.facebook.presto.common.Utils.checkArgument;
+import static java.util.Collections.singletonList;
+import static java.util.Collections.unmodifiableList;
 import static java.util.Objects.requireNonNull;
 
 @Immutable
 public final class RowNumberNode
-        extends InternalPlanNode
+        extends PlanNode
 {
     private final PlanNode source;
     private final List<VariableReferenceExpression> partitionBy;
@@ -73,10 +72,10 @@ public final class RowNumberNode
         requireNonNull(maxRowCountPerPartition, "maxRowCountPerPartition is null");
         requireNonNull(hashVariable, "hashVariable is null");
 
-        checkState(!partial || maxRowCountPerPartition.isPresent(), "RowNumberNode cannot be partial when maxRowCountPerPartition is not present");
+        checkArgument(!partial || maxRowCountPerPartition.isPresent(), "RowNumberNode cannot be partial when maxRowCountPerPartition is not present");
 
         this.source = source;
-        this.partitionBy = ImmutableList.copyOf(partitionBy);
+        this.partitionBy = unmodifiableList(new ArrayList<>(partitionBy));
         this.rowNumberVariable = rowNumberVariable;
         this.maxRowCountPerPartition = maxRowCountPerPartition;
         this.partial = partial;
@@ -86,18 +85,17 @@ public final class RowNumberNode
     @Override
     public List<PlanNode> getSources()
     {
-        return ImmutableList.of(source);
+        return singletonList(source);
     }
 
     @Override
     public List<VariableReferenceExpression> getOutputVariables()
     {
-        ImmutableList.Builder<VariableReferenceExpression> output = ImmutableList.builder();
-        output.addAll(source.getOutputVariables());
+        List<VariableReferenceExpression> output = new ArrayList<>(source.getOutputVariables());
         if (!partial) {
             output.add(rowNumberVariable);
         }
-        return output.build();
+        return unmodifiableList(output);
     }
 
     @JsonProperty
@@ -137,7 +135,7 @@ public final class RowNumberNode
     }
 
     @Override
-    public <R, C> R accept(InternalPlanVisitor<R, C> visitor, C context)
+    public <R, C> R accept(PlanVisitor<R, C> visitor, C context)
     {
         return visitor.visitRowNumber(this, context);
     }
@@ -145,7 +143,8 @@ public final class RowNumberNode
     @Override
     public PlanNode replaceChildren(List<PlanNode> newChildren)
     {
-        return new RowNumberNode(getSourceLocation(), getId(), getStatsEquivalentPlanNode(), newChildren.stream().collect(onlyElement()), partitionBy, rowNumberVariable, maxRowCountPerPartition, partial, hashVariable);
+        checkArgument(newChildren.size() == 1, "expected newChildren to contain 1 node");
+        return new RowNumberNode(getSourceLocation(), getId(), getStatsEquivalentPlanNode(), newChildren.get(0), partitionBy, rowNumberVariable, maxRowCountPerPartition, partial, hashVariable);
     }
 
     @Override
