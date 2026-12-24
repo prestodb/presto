@@ -381,6 +381,11 @@ public class TestStringFunctions
         assertFunction("STRRPOS('\u4FE1\u5FF5,\u7231,\u5E0C\u671B', '\u5E0C\u671B')", BIGINT, 6L);
         assertFunction("STRRPOS('\u4FE1\u5FF5,\u7231,\u5E0C\u671B', 'nice')", BIGINT, 0L);
         assertFunction("STRRPOS('Screenshot 2024-12-01 at 12.00.51\u202fPM.png', '.')", BIGINT, 37L);
+        // characters outside the BMP count as one position each, as in STRPOS and LENGTH
+        assertFunction("STRRPOS('\uD83D\uDE00a', 'a')", BIGINT, 2L);
+        assertFunction("STRRPOS('\uD83D\uDE00\uD83D\uDE00x/y/z', '/')", BIGINT, 6L);
+        assertFunction("STRRPOS('\uD83D\uDE00\uD83D\uDE00x/y/z', '/', 2)", BIGINT, 4L);
+        assertFunction("STRRPOS('\uD801\uDC2D\u4FE1\uD801\uDC2D\u4FE1', '\uD801\uDC2D')", BIGINT, 3L);
 
         assertFunction("STRRPOS(NULL, '')", BIGINT, null);
         assertFunction("STRRPOS('', NULL)", BIGINT, null);
