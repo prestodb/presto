@@ -27,6 +27,10 @@ and any optional argument can be omitted::
 
     CALL catalog_name.system.procedure_name(arg_name_2 => arg_2, arg_name_1 => arg_1);
 
+Unquoted argument names are matched case-insensitively against declared procedure argument names,
+preferring an exact match when a procedure declares names that differ only in case. Double-quoted
+argument names are matched case-sensitively against the declared argument name.
+
 * Positional arguments
 
 When passing arguments by position, only the ending arguments may be omitted if they are optional.
