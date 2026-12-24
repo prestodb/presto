@@ -111,6 +111,7 @@ void registerPrestoMetrics(bool enableHttpRequestSizeHistogram) {
   DEFINE_METRIC(kCounterNumDriverThreads, facebook::velox::StatType::AVG);
   DEFINE_METRIC(kCounterTaskPlannedTimeMs, facebook::velox::StatType::AVG);
   DEFINE_METRIC(kCounterOverloadedDurationSec, facebook::velox::StatType::AVG);
+  DEFINE_METRIC(kCounterDetachedByOperator, facebook::velox::StatType::AVG);
   DEFINE_METRIC(
       kCounterTotalPartitionedOutputBuffer, facebook::velox::StatType::AVG);
   DEFINE_METRIC(

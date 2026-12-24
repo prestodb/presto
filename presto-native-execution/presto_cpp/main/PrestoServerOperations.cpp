@@ -295,8 +295,10 @@ std::string PrestoServerOperations::serverOperationSetState(
     }
     if (newNodeState != prevState) {
       LOG(INFO) << "Setting node state to " << nodeState2String(newNodeState);
-      server_->setNodeState(newNodeState);
     }
+    // Set the state even if it is unchanged, so that a SHUTTING_DOWN state set
+    // by detachWorker() becomes the operator's and is kept.
+    server_->setNodeState(newNodeState);
     return fmt::format(
         "New node state: '{}', previous state: '{}'.",
         nodeState2String(newNodeState),

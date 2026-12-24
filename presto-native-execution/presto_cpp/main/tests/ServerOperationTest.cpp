@@ -14,6 +14,7 @@
 #include "presto_cpp/main/ServerOperation.h"
 #include <folly/system/HardwareConcurrency.h>
 #include <gtest/gtest.h>
+#include "presto_cpp/main/PrestoServer.h"
 #include "presto_cpp/main/PrestoServerOperations.h"
 #include "presto_cpp/main/common/tests/MutableConfigs.h"
 #include "velox/common/base/tests/GTestUtils.h"
@@ -309,6 +310,53 @@ TEST_F(ServerOperationTest, veloxQueryConfigEndpoint) {
            .action = ServerOperation::Action::kSetProperty},
           &emptyMessage),
       "Missing 'name' or 'value' parameter");
+}
+
+TEST_F(ServerOperationTest, setStateSurvivesWorkerAttach) {
+  const ServerOperation setState{
+      .target = ServerOperation::Target::kServer,
+      .action = ServerOperation::Action::kSetState};
+  {
+    PrestoServer server("");
+    PrestoServerOperations serverOperation(nullptr, &server);
+    proxygen::HTTPMessage httpMessage;
+    httpMessage.setQueryParam("state", "shutting_down");
+    serverOperation.serverOperation(setState, &httpMessage);
+    server.maybeAttachWorker();
+    EXPECT_EQ(server.nodeState(), NodeState::kShuttingDown);
+  }
+  {
+    // The operator's state replaces the one set by detachWorker().
+    PrestoServer server("");
+    PrestoServerOperations serverOperation(nullptr, &server);
+    server.detachWorker();
+    proxygen::HTTPMessage httpMessage;
+    httpMessage.setQueryParam("state", "shutting_down");
+    serverOperation.serverOperation(setState, &httpMessage);
+    server.maybeAttachWorker();
+    EXPECT_EQ(server.nodeState(), NodeState::kShuttingDown);
+  }
+}
+
+TEST_F(ServerOperationTest, detachedByOperator) {
+  PrestoServer server("");
+  server.detachWorker();
+  EXPECT_FALSE(server.isDetachedByOperator());
+
+  server.setNodeState(NodeState::kShuttingDown);
+  EXPECT_TRUE(server.isDetachedByOperator());
+
+  server.setNodeState(NodeState::kActive);
+  EXPECT_FALSE(server.isDetachedByOperator());
+}
+
+TEST_F(ServerOperationTest, detachedWorkerAttaches) {
+  PrestoServer server("");
+  server.detachWorker();
+  EXPECT_EQ(server.nodeState(), NodeState::kShuttingDown);
+
+  server.maybeAttachWorker();
+  EXPECT_EQ(server.nodeState(), NodeState::kActive);
 }
 
 } // namespace facebook::presto
