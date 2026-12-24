@@ -25,7 +25,6 @@ import com.facebook.presto.sql.planner.plan.SimplePlanRewriter;
 import com.facebook.presto.sql.planner.plan.UpdateNode;
 import com.google.common.collect.ImmutableList;
 
-import static com.facebook.presto.SystemSessionProperties.isBroadcastSemiJoinForDeleteEnabled;
 import static com.facebook.presto.spi.plan.SemiJoinNode.DistributionType.REPLICATED;
 import static com.google.common.collect.MoreCollectors.onlyElement;
 import static java.util.Objects.requireNonNull;
@@ -38,9 +37,11 @@ public class ReplicateSemiJoinInDelete
                                         PlanNodeIdAllocator idAllocator, WarningCollector warningCollector, boolean forceEnableOptimizer)
     {
         requireNonNull(plan, "plan is null");
-        // broadcast_semi_join_for_delete only controls DELETE. UPDATE always needs the
-        // replicated semi-join, because applying the write fails without it.
-        Rewriter rewriter = new Rewriter(isBroadcastSemiJoinForDeleteEnabled(session));
+        // DELETE and UPDATE both fail to apply their writes over a non-replicated semi-join,
+        // so this rewrite ignores broadcast_semi_join_for_delete.
+        // TODO: honor broadcast_semi_join_for_delete again once DELETE and UPDATE support
+        //  non-replicated semi-joins.
+        Rewriter rewriter = new Rewriter();
         PlanNode rewrittenPlan = SimplePlanRewriter.rewriteWith(rewriter, plan);
         return PlanOptimizerResult.optimizerResult(rewrittenPlan, rewriter.isPlanChanged());
     }
@@ -48,14 +49,8 @@ public class ReplicateSemiJoinInDelete
     private static class Rewriter
             extends SimplePlanRewriter<Void>
     {
-        private final boolean replicateForDelete;
         private boolean isDeleteOrUpdateQuery;
         private boolean planChanged;
-
-        private Rewriter(boolean replicateForDelete)
-        {
-            this.replicateForDelete = replicateForDelete;
-        }
 
         public boolean isPlanChanged()
         {
@@ -92,9 +87,6 @@ public class ReplicateSemiJoinInDelete
         @Override
         public PlanNode visitDelete(DeleteNode node, RewriteContext<Void> context)
         {
-            if (!replicateForDelete) {
-                return context.defaultRewrite(node, context.get());
-            }
             return rewriteMutation(node, context);
         }
 

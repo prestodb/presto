@@ -35,7 +35,6 @@ import static com.facebook.presto.metadata.AbstractMockMetadata.dummyMetadata;
 import static com.facebook.presto.spi.plan.SemiJoinNode.DistributionType.PARTITIONED;
 import static com.facebook.presto.spi.plan.SemiJoinNode.DistributionType.REPLICATED;
 import static org.testng.Assert.assertEquals;
-import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
 
 public class TestReplicateSemiJoinInDelete
@@ -50,8 +49,8 @@ public class TestReplicateSemiJoinInDelete
         assertUpdateReplicatesPartitionedSemiJoin(TEST_SESSION);
     }
 
-    // broadcast_semi_join_for_delete only controls DELETE; an UPDATE fails to apply its
-    // write over a partitioned semi-join, so it is replicated regardless.
+    // DELETE and UPDATE fail to apply their writes over a partitioned semi-join, so both
+    // are replicated regardless of broadcast_semi_join_for_delete.
     @Test
     public void testUpdateReplicatesPartitionedSemiJoinWhenDeleteBroadcastDisabled()
     {
@@ -61,21 +60,22 @@ public class TestReplicateSemiJoinInDelete
     @Test
     public void testDeleteReplicatesPartitionedSemiJoin()
     {
-        PlanOptimizerResult result = optimizeDelete(TEST_SESSION);
+        assertDeleteReplicatesPartitionedSemiJoin(TEST_SESSION);
+    }
+
+    @Test
+    public void testDeleteReplicatesPartitionedSemiJoinWhenDeleteBroadcastDisabled()
+    {
+        assertDeleteReplicatesPartitionedSemiJoin(DELETE_BROADCAST_DISABLED);
+    }
+
+    private static void assertDeleteReplicatesPartitionedSemiJoin(Session session)
+    {
+        PlanOptimizerResult result = optimizeDelete(session);
 
         assertTrue(result.isOptimizerTriggered());
         DeleteNode rewritten = (DeleteNode) result.getPlanNode();
         assertEquals(((SemiJoinNode) rewritten.getSource()).getDistributionType(), Optional.of(REPLICATED));
-    }
-
-    @Test
-    public void testDeleteKeepsPartitionedSemiJoinWhenDisabled()
-    {
-        PlanOptimizerResult result = optimizeDelete(DELETE_BROADCAST_DISABLED);
-
-        assertFalse(result.isOptimizerTriggered());
-        DeleteNode rewritten = (DeleteNode) result.getPlanNode();
-        assertEquals(((SemiJoinNode) rewritten.getSource()).getDistributionType(), Optional.of(PARTITIONED));
     }
 
     private static PlanOptimizerResult optimizeDelete(Session session)
