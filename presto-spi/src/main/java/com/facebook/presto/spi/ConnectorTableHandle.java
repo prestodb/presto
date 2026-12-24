@@ -13,6 +13,17 @@
  */
 package com.facebook.presto.spi;
 
+import com.facebook.presto.common.plan.PlanCanonicalizationStrategy;
+
 public interface ConnectorTableHandle
 {
+    /**
+     * Returns a table handle for canonical plan construction without changing the execution handle.
+     * The DEFAULT strategy must preserve the identity of the data for fragment result caching.
+     * History-based strategies may project to a logical table identity.
+     */
+    default ConnectorTableHandle getCanonicalTableHandle(PlanCanonicalizationStrategy strategy)
+    {
+        return this;
+    }
 }
