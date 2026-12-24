@@ -39,7 +39,9 @@ import reactor.netty.http.server.HttpServer;
 import java.net.URI;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
+import static com.facebook.airlift.http.client.Request.Builder.fromRequest;
 import static com.facebook.airlift.http.client.Request.Builder.prepareGet;
 import static com.facebook.presto.execution.TaskState.PLANNED;
 import static com.facebook.presto.server.RequestHelpers.getJsonTransportBuilder;
@@ -48,6 +50,9 @@ import static com.facebook.presto.testing.assertions.Assert.assertEquals;
 
 public class TestReactorNettyHttpClient
 {
+    private static final String TEST_FILTER_HEADER = "X-Test-Filter";
+    private static final AtomicReference<String> receivedFilterHeader = new AtomicReference<>();
+
     private static DisposableServer server;
     private static ReactorNettyHttpClient reactorNettyHttpClient;
     private static JsonCodec<TaskStatus> taskStatusCodec;
@@ -83,13 +88,19 @@ public class TestReactorNettyHttpClient
                 .port(0)
                 .protocol(HttpProtocol.HTTP11)
                 .route(routes ->
-                        routes.get("/v1/task/1234/status", (request, response) ->
-                                response.header("Content-Type", "application/json").sendString(Mono.just(taskStatusCodec.toJson(TEST_TASK_STATUS_HTTP11)))))
+                        routes.get("/v1/task/1234/status", (request, response) -> {
+                            receivedFilterHeader.set(request.requestHeaders().get(TEST_FILTER_HEADER));
+                            return response.header("Content-Type", "application/json").sendString(Mono.just(taskStatusCodec.toJson(TEST_TASK_STATUS_HTTP11)));
+                        }))
                 .bindNow();
         ReactorNettyHttpClientConfig reactorNettyHttpClientConfig = new ReactorNettyHttpClientConfig()
                 .setRequestTimeout(new Duration(30, TimeUnit.SECONDS))
                 .setConnectTimeout(new Duration(30, TimeUnit.SECONDS));
-        reactorNettyHttpClient = new ReactorNettyHttpClient(reactorNettyHttpClientConfig, new HttpClientConnectionPoolStats(), new HttpClientStats());
+        reactorNettyHttpClient = new ReactorNettyHttpClient(
+                reactorNettyHttpClientConfig,
+                new HttpClientConnectionPoolStats(),
+                new HttpClientStats(),
+                ImmutableSet.of(request -> fromRequest(request).setHeader(TEST_FILTER_HEADER, "applied").build()));
     }
 
     @AfterClass
@@ -114,5 +125,6 @@ public class TestReactorNettyHttpClient
         assertEquals(a.getTaskInstanceIdMostSignificantBits(), TEST_TASK_STATUS_HTTP11.getTaskInstanceIdMostSignificantBits());
         assertEquals(a.getVersion(), TEST_TASK_STATUS_HTTP11.getVersion());
         assertEquals(a.getSelf(), TEST_TASK_STATUS_HTTP11.getSelf());
+        assertEquals(receivedFilterHeader.get(), "applied");
     }
 }
