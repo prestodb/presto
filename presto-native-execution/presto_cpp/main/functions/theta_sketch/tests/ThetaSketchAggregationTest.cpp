@@ -259,7 +259,7 @@ TEST_F(ThetaSketchAggregationTest, mixedNullsTest) {
 
 TEST_F(ThetaSketchAggregationTest, streaming) {
   auto rawInput1 = makeFlatVector<int64_t>({1, 2, 3});
-  auto rawInput2 = makeFlatVector<int64_t>(1000, folly::identity);
+  auto rawInput2 = makeFlatVector<int64_t>(1000, [](auto row) { return row; });
   auto combinedInput = makeFlatVector<int64_t>({1, 2, 3});
   combinedInput->append(rawInput2->wrappedVector());
   auto result = testStreaming("sketch_theta", true, {rawInput1}, {rawInput2});

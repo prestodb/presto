@@ -69,6 +69,13 @@ struct KllSketchAggregateBase {
 
   static constexpr bool default_null_behavior_ = false;
 
+  // A group without input has a null intermediate result, as in
+  // writeIntermediateResult().
+  static bool fillEmptyIntermediate(
+      velox::exec::out_type<IntermediateType>& /*out*/) {
+    return false;
+  }
+
   struct AccumulatorType {
     static constexpr bool use_external_memory_ = true;
 
