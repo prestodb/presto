@@ -507,6 +507,14 @@ The default value has been derived using micro-benchmarking.
 
 Maximum number of bytes to be stored in prefix-sort buffer for a string key.
 
+``native_prefixsort_packed_prefix_enabled``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``boolean``
+* **Default value:** ``true``
+
+Enable variable-length KeyEncoder prefix packing in prefix-sort so trailing sort keys pack behind short strings.
+
 ``native_op_trace_directory_create_config``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

@@ -671,6 +671,14 @@ SessionProperties::SessionProperties() {
       fmt::to_string(c.prefixSortMaxStringPrefixLength()));
 
   addSessionProperty(
+      kPrefixSortPackedPrefixEnabled,
+      "Enable variable-length KeyEncoder prefix packing in prefix-sort.",
+      BOOLEAN(),
+      false,
+      QueryConfig::kPrefixSortPackedPrefixEnabled,
+      util::boolToLowerCaseString(c.prefixSortPackedPrefixEnabled()));
+
+  addSessionProperty(
       kScaleWriterRebalanceMaxMemoryUsageRatio,
       "The max ratio of a query used memory to its max capacity, "
       "and the scale writer exchange stops scaling writer processing if the query's current "

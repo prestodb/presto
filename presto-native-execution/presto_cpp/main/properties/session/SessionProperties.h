@@ -373,6 +373,10 @@ class SessionProperties : public SessionPropertiesProvider {
   static constexpr const char* kPrefixSortMaxStringPrefixLength =
       "native_prefixsort_max_string_prefix_length";
 
+  /// Enable variable-length KeyEncoder prefix packing in prefix-sort.
+  static constexpr const char* kPrefixSortPackedPrefixEnabled =
+      "native_prefixsort_packed_prefix_enabled";
+
   /// The compression algorithm type to compress the shuffle.
   static constexpr const char* kShuffleCompressionCodec =
       "exchange_compression_codec";
