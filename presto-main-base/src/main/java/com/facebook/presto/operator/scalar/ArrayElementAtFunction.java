@@ -121,7 +121,7 @@ public final class ArrayElementAtFunction
         if (index == 0) {
             throw new PrestoException(INVALID_FUNCTION_ARGUMENT, "SQL array indices start at 1");
         }
-        if (Math.abs(index) > arrayLength) {
+        if (index > arrayLength || index < -arrayLength) {
             return -1; // -1 indicates that the element is out of range and "ELEMENT_AT" should return null
         }
         if (index > 0) {
