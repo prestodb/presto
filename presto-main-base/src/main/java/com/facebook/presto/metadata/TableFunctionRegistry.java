@@ -29,12 +29,12 @@ import com.facebook.presto.sql.tree.QualifiedName;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.errorprone.annotations.ThreadSafe;
+import jakarta.annotation.Nullable;
 
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -58,8 +58,24 @@ public class TableFunctionRegistry
         requireNonNull(functions, "functions is null");
         checkState(!tableFunctions.containsKey(catalogName), "Table functions already registered for catalog: " + catalogName);
 
-        functions.stream()
-                .forEach(TableFunctionRegistry::validateTableFunction);
+        tableFunctions.putIfAbsent(catalogName, buildTableFunctions(catalogName, functions));
+    }
+
+    /**
+     * Registers the functions for the catalog, replacing any registered before, in one step. Queries that
+     * resolve a function while this runs see either all the old functions or all the new ones.
+     */
+    public void replaceTableFunctions(ConnectorId catalogName, Collection<ConnectorTableFunction> functions)
+    {
+        requireNonNull(catalogName, "catalogName is null");
+        requireNonNull(functions, "functions is null");
+
+        tableFunctions.put(catalogName, buildTableFunctions(catalogName, functions));
+    }
+
+    private static Map<SchemaFunctionName, TableFunctionMetadata> buildTableFunctions(ConnectorId catalogName, Collection<ConnectorTableFunction> functions)
+    {
+        functions.forEach(TableFunctionRegistry::validateTableFunction);
 
         ImmutableMap.Builder<SchemaFunctionName, TableFunctionMetadata> builder = ImmutableMap.builder();
         for (ConnectorTableFunction function : functions) {
@@ -69,7 +85,7 @@ public class TableFunctionRegistry
                             function.getName().toLowerCase(ENGLISH)),
                     new TableFunctionMetadata(catalogName, function));
         }
-        tableFunctions.putIfAbsent(catalogName, builder.buildOrThrow());
+        return builder.buildOrThrow();
     }
 
     public void removeTableFunctions(ConnectorId catalogName)
@@ -111,8 +127,12 @@ public class TableFunctionRegistry
     /**
      * Resolve table function with given qualified name.
      * Table functions are resolved case-insensitive for consistency with existing scalar function resolution.
+     *
+     * @return the resolved table function, or {@code null} if no table function is registered under
+     * any of the candidate names for the given session.
      */
-    public Optional<TableFunctionMetadata> resolve(Session session, QualifiedName qualifiedName)
+    @Nullable
+    public TableFunctionMetadata resolve(Session session, QualifiedName qualifiedName)
     {
         for (CatalogSchemaFunctionName name : toPath(session, qualifiedName)) {
             ConnectorId connectorId = new ConnectorId(name.getCatalogName());
@@ -122,12 +142,12 @@ public class TableFunctionRegistry
                 String lowercasedFunctionName = name.getSchemaFunctionName().getFunctionName().toLowerCase(ENGLISH);
                 TableFunctionMetadata function = catalogFunctions.get(new SchemaFunctionName(lowercasedSchemaName, lowercasedFunctionName));
                 if (function != null) {
-                    return Optional.of(function);
+                    return function;
                 }
             }
         }
 
-        return Optional.empty();
+        return null;
     }
 
     private static void validateTableFunction(ConnectorTableFunction tableFunction)
