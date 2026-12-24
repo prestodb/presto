@@ -57,6 +57,7 @@ public class IcebergPlanOptimizerProvider
                 .add(new IcebergFilterPushdown(rowExpressionService, functionResolution, functionMetadataManager, transactionManager, typeManager));
         ImmutableSet.Builder<ConnectorPlanOptimizer> logicalPlanOptimizerBuilder = ImmutableSet.<ConnectorPlanOptimizer>builder()
                 .add(new IcebergPlanOptimizer(functionResolution, rowExpressionService, functionMetadataManager, transactionManager))
+                .add(new IcebergManifestExtremaOptimizer(functionResolution, transactionManager))
                 .add(new IcebergFilterPushdown(rowExpressionService, functionResolution, functionMetadataManager, transactionManager, typeManager))
                 .add(new IcebergAggregationOptimizer(transactionManager, functionResolution))
                 .add(new IcebergMetadataOptimizer(functionMetadataManager, typeManager, transactionManager, rowExpressionService, functionResolution));
