@@ -1026,6 +1026,16 @@ std::string SystemConfig::sharedArbitratorGlobalArbitrationAbortTimeRatio()
           std::string(kSharedArbitratorGlobalArbitrationAbortTimeRatioDefault));
 }
 
+std::string SystemConfig::sharedArbitratorGlobalArbitrationAbortWaitTime()
+    const {
+  static constexpr std::string_view
+      kSharedArbitratorGlobalArbitrationAbortWaitTimeDefault = "150s";
+  return optionalProperty<std::string>(
+             kSharedArbitratorGlobalArbitrationAbortWaitTime)
+      .value_or(
+          std::string(kSharedArbitratorGlobalArbitrationAbortWaitTimeDefault));
+}
+
 std::string SystemConfig::sharedArbitratorGlobalArbitrationWithoutSpill()
     const {
   static constexpr std::string_view
