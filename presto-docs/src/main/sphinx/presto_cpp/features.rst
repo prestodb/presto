@@ -299,7 +299,7 @@ JWT authentication support
 --------------------------
 
 C++ based Presto supports JWT authentication for internal communication.
-For details on the generally supported parameters visit `JWT <../security/internal-communication.html#jwt>`_.
+For details on the generally supported parameters visit :ref:`security/internal-communication:JWT`.
 
 There is also an additional parameter:
 

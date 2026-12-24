@@ -127,8 +127,8 @@ It is
 
 There are multiple ways to enable internal authentication:
 
-1. JWT
-~~~~~~
+JWT
+~~~
 
 Enable JWT authentication to authenticate all communication between nodes of the cluster.
 Enable JWT and set the shared secret to the same value in
@@ -146,8 +146,8 @@ command:
 
     openssl rand 512 | base64
 
-2. CERTIFICATE
-~~~~~~~~~~~~~~
+CERTIFICATE
+~~~~~~~~~~~
 
 Setup a CERTIFICATE authentication method which is different than the external authentication method.
 
@@ -160,8 +160,8 @@ will be used for certificate authentication.
 
     http-server.authentication.type=PASSWORD,CERTIFICATE
 
-3. KERBEROS
-~~~~~~~~~~~
+KERBEROS
+~~~~~~~~
 
 If :doc:`Kerberos</security/server>` authentication is enabled, specify valid Kerberos
 credentials for the internal communication, in addition to the SSL/TLS properties.
