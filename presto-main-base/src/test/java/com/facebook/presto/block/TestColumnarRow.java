@@ -111,6 +111,7 @@ public class TestColumnarRow
     {
         ColumnarRow columnarRow = toColumnarRow(block);
         assertEquals(columnarRow.getPositionCount(), expectedValues.length);
+        int baseOffset = columnarRow.getOffset(0);
 
         for (int fieldId = 0; fieldId < FIELD_COUNT; fieldId++) {
             Block fieldBlock = columnarRow.getField(fieldId);
@@ -118,12 +119,17 @@ public class TestColumnarRow
             for (int position = 0; position < expectedValues.length; position++) {
                 T expectedRow = expectedValues[position];
                 assertEquals(columnarRow.isNull(position), expectedRow == null);
+                int offset = columnarRow.getOffset(position) - baseOffset;
+                int nextOffset = columnarRow.getOffset(position + 1) - baseOffset;
+                assertEquals(offset, elementsPosition);
                 if (expectedRow == null) {
+                    assertEquals(nextOffset, offset);
                     continue;
                 }
 
+                assertEquals(nextOffset, offset + 1);
                 Object expectedElement = Array.get(expectedRow, fieldId);
-                assertBlockPosition(fieldBlock, elementsPosition, expectedElement);
+                assertBlockPosition(fieldBlock, offset, expectedElement);
                 elementsPosition++;
             }
         }
