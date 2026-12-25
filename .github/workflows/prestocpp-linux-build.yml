@@ -1,6 +1,10 @@
 name: prestocpp-linux-build
 
-on: [workflow_dispatch, pull_request]
+on:
+  workflow_dispatch: {}
+  schedule:
+    - cron: 30 0 * * * # Runs daily on master to save a ccache stash that new PRs can restore
+  pull_request: {}
 
 concurrency:
   # Cancel superseded in-progress runs for the same PR/branch to save CI capacity; never cancel master.
@@ -15,10 +19,11 @@ jobs:
       pull-requests: read
     # Set job outputs to values from filter step
     outputs:
-      codechange: ${{ steps.filter.outputs.codechange }}
+      codechange: ${{ github.event_name == 'schedule' || steps.filter.outputs.codechange }}
     steps:
       # For pull requests it's not necessary to checkout the code
       - uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
+        if: github.event_name != 'schedule'
         id: filter
         with:
           filters: |
