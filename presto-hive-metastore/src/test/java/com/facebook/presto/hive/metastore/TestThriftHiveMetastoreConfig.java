@@ -31,7 +31,8 @@ public class TestThriftHiveMetastoreConfig
                 .setKeystorePath(null)
                 .setKeystorePassword(null)
                 .setTruststorePath(null)
-                .setTrustStorePassword(null));
+                .setTrustStorePassword(null)
+                .setVerifyHostnames(true));
     }
 
     @Test
@@ -43,6 +44,7 @@ public class TestThriftHiveMetastoreConfig
                 .put("hive.metastore.thrift.client.tls.keystore-password", "tmp-keystore-password")
                 .put("hive.metastore.thrift.client.tls.truststore-path", "/tmp/truststore")
                 .put("hive.metastore.thrift.client.tls.truststore-password", "tmp-truststore-password")
+                .put("hive.metastore.thrift.client.tls.verify-hostnames", "false")
                 .build();
 
         ThriftHiveMetastoreConfig expected = new ThriftHiveMetastoreConfig()
@@ -50,7 +52,8 @@ public class TestThriftHiveMetastoreConfig
                 .setKeystorePath(new File("/tmp/keystore"))
                 .setKeystorePassword("tmp-keystore-password")
                 .setTruststorePath(new File("/tmp/truststore"))
-                .setTrustStorePassword("tmp-truststore-password");
+                .setTrustStorePassword("tmp-truststore-password")
+                .setVerifyHostnames(false);
 
         ConfigAssertions.assertFullMapping(properties, expected);
     }

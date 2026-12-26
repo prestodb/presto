@@ -53,6 +53,7 @@ import static java.util.Objects.requireNonNull;
 public class HiveMetastoreClientFactory
 {
     private final Optional<SSLContext> sslContext;
+    private final boolean verifyHostnames;
     private final Optional<HostAndPort> socksProxy;
     private final int timeoutMillis;
     private final HiveMetastoreAuthentication metastoreAuthentication;
@@ -66,7 +67,19 @@ public class HiveMetastoreClientFactory
             HiveMetastoreAuthentication metastoreAuthentication,
             String catalogName)
     {
+        this(sslContext, true, socksProxy, timeout, metastoreAuthentication, catalogName);
+    }
+
+    public HiveMetastoreClientFactory(
+            Optional<SSLContext> sslContext,
+            boolean verifyHostnames,
+            Optional<HostAndPort> socksProxy,
+            Duration timeout,
+            HiveMetastoreAuthentication metastoreAuthentication,
+            String catalogName)
+    {
         this.sslContext = requireNonNull(sslContext, "sslContext is null");
+        this.verifyHostnames = verifyHostnames;
         this.socksProxy = requireNonNull(socksProxy, "socksProxy is null");
         this.timeoutMillis = toIntExact(timeout.toMillis());
         this.metastoreAuthentication = requireNonNull(metastoreAuthentication, "metastoreAuthentication is null");
@@ -81,6 +94,7 @@ public class HiveMetastoreClientFactory
                         Optional.ofNullable(thriftHiveMetastoreConfig.getKeystorePassword()),
                         Optional.ofNullable(thriftHiveMetastoreConfig.getTruststorePath()),
                         Optional.ofNullable(thriftHiveMetastoreConfig.getTrustStorePassword())),
+                thriftHiveMetastoreConfig.isVerifyHostnames(),
                 Optional.ofNullable(metastoreClientConfig.getMetastoreSocksProxy()),
                 metastoreClientConfig.getMetastoreTimeout(), metastoreAuthentication, hiveCommonClientConfig.getCatalogName());
     }
@@ -88,11 +102,12 @@ public class HiveMetastoreClientFactory
     public HiveMetastoreClient create(HostAndPort address, Optional<String> token)
             throws TTransportException
     {
-        return new ThriftHiveMetastoreClient(Transport.create(address, sslContext, socksProxy, timeoutMillis, metastoreAuthentication, token), catalogName);
+        return new ThriftHiveMetastoreClient(Transport.create(address, sslContext, verifyHostnames, socksProxy, timeoutMillis, metastoreAuthentication, token), catalogName);
     }
 
     /**
-     * Reads the truststore and keystore and returns the SSLContext
+     * Reads the truststore and keystore and returns the SSLContext. Without a truststore and
+     * a keystore, the server certificate is checked with the default truststore of the JVM.
      *
      * @param tlsEnabled
      * @param keystorePath
@@ -107,7 +122,7 @@ public class HiveMetastoreClientFactory
             Optional<File> truststorePath,
             Optional<String> trustStorePassword)
     {
-        if (!tlsEnabled || (!keystorePath.isPresent() && !truststorePath.isPresent())) {
+        if (!tlsEnabled) {
             return Optional.empty();
         }
 
@@ -136,7 +151,7 @@ public class HiveMetastoreClientFactory
                 metastoreKeyManagers = metastoreKeyManagerFactory.getKeyManagers();
             }
 
-            // load TrustStore if configured, otherwise use KeyStore
+            // load TrustStore if configured, otherwise use KeyStore, or the default of the JVM without both
             KeyStore metastoreTrustStore = metastoreKeyStore;
             if (truststorePath.isPresent()) {
                 metastoreTrustStore = getTrustStore(truststorePath.get(), trustStorePassword);
