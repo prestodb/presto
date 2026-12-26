@@ -403,9 +403,14 @@ Property Name                                                         Descriptio
 
 ``hive.metastore.thrift.client.tls.keystore-password``   Password for the key store.                                     NONE
 
-``hive.metastore.thrift.client.tls.truststore-path``     Path to the PEM or JKS trust store.                             NONE
+``hive.metastore.thrift.client.tls.truststore-path``     Path to the PEM or JKS trust store. If it is not set, the       NONE
+                                                         key store is used, and without a key store the default trust
+                                                         store of the JVM.
 
 ``hive.metastore.thrift.client.tls.truststore-password`` Password for the trust store.                                   NONE
+
+``hive.metastore.thrift.client.tls.verify-hostnames``    Whether the certificate of the metastore must be issued for     true
+                                                         the host name in ``hive.metastore.uri``.
 
 ======================================================== ============================================================= ============
 
