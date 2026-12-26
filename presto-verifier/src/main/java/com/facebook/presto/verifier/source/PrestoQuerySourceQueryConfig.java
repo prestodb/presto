@@ -14,6 +14,7 @@
 package com.facebook.presto.verifier.source;
 
 import com.facebook.airlift.configuration.Config;
+import com.facebook.airlift.configuration.ConfigSecuritySensitive;
 import jakarta.validation.constraints.NotNull;
 
 import java.util.Optional;
@@ -85,6 +86,7 @@ public class PrestoQuerySourceQueryConfig
     }
 
     @Config("password")
+    @ConfigSecuritySensitive
     public PrestoQuerySourceQueryConfig setPassword(String password)
     {
         this.password = Optional.ofNullable(password);

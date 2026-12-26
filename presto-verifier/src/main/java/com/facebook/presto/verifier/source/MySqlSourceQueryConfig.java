@@ -15,6 +15,7 @@ package com.facebook.presto.verifier.source;
 
 import com.facebook.airlift.configuration.Config;
 import com.facebook.airlift.configuration.ConfigDescription;
+import com.facebook.airlift.configuration.ConfigSecuritySensitive;
 import com.google.common.base.Splitter;
 import com.google.common.collect.ImmutableList;
 import jakarta.validation.constraints.NotNull;
@@ -36,6 +37,7 @@ public class MySqlSourceQueryConfig
     }
 
     @Config("database")
+    @ConfigSecuritySensitive
     public MySqlSourceQueryConfig setDatabase(String database)
     {
         this.database = database;
