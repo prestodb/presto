@@ -13,20 +13,30 @@
  */
 package com.facebook.presto.remotetask;
 
+import com.facebook.airlift.configuration.ConfigurationFactory;
+import com.facebook.airlift.configuration.ConfigurationInspector;
 import com.facebook.airlift.units.DataSize;
 import com.facebook.airlift.units.Duration;
+import com.facebook.presto.server.InternalCommunicationModule;
 import com.facebook.presto.server.remotetask.ReactorNettyHttpClientConfig;
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
+import com.google.inject.Module;
 import org.testng.annotations.Test;
 
 import java.util.Map;
+import java.util.stream.Stream;
 
+import static com.facebook.airlift.configuration.ConfigBinder.configBinder;
 import static com.facebook.airlift.configuration.testing.ConfigAssertions.assertFullMapping;
 import static com.facebook.airlift.configuration.testing.ConfigAssertions.assertRecordedDefaults;
 import static com.facebook.airlift.configuration.testing.ConfigAssertions.recordDefaults;
 import static com.facebook.airlift.units.DataSize.Unit.KILOBYTE;
 import static com.facebook.airlift.units.DataSize.Unit.MEGABYTE;
+import static com.google.common.collect.ImmutableSet.toImmutableSet;
 import static java.util.concurrent.TimeUnit.SECONDS;
+import static org.testng.Assert.assertEquals;
 
 public class TestReactorNettyHttpClientConfig
 {
@@ -129,5 +139,22 @@ public class TestReactorNettyHttpClientConfig
                 .setChannelOptionTcpNoDelayEnabled(false);
 
         assertFullMapping(properties, expected);
+    }
+
+    @Test
+    public void testInternalCommunicationKeyStorePasswordIsRedacted()
+    {
+        ConfigurationFactory factory = new ConfigurationFactory(ImmutableMap.of("internal-communication.https.keystore.key", "key-store-password"));
+        factory.registerConfigurationClasses(ImmutableList.<Module>of(
+                new InternalCommunicationModule(),
+                binder -> configBinder(binder).bindConfig(ReactorNettyHttpClientConfig.class)));
+
+        assertEquals(
+                new ConfigurationInspector().inspect(factory).stream()
+                        .flatMap(record -> record.getAttributes().stream())
+                        .filter(attribute -> attribute.getPropertyName().equals("reactor.keystore-password"))
+                        .flatMap(attribute -> Stream.of(attribute.getDefaultValue(), attribute.getCurrentValue()))
+                        .collect(toImmutableSet()),
+                ImmutableSet.of("[REDACTED]"));
     }
 }
