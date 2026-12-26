@@ -15,6 +15,7 @@ package com.facebook.presto.iceberg.nessie;
 
 import com.facebook.airlift.configuration.Config;
 import com.facebook.airlift.configuration.ConfigDescription;
+import com.facebook.airlift.configuration.ConfigSecuritySensitive;
 import jakarta.validation.constraints.NotEmpty;
 
 import java.util.Optional;
@@ -89,6 +90,7 @@ public class IcebergNessieConfig
 
     @Config("iceberg.nessie.auth.basic.password")
     @ConfigDescription("The password to use with BASIC authentication")
+    @ConfigSecuritySensitive
     @Deprecated
     public IcebergNessieConfig setPassword(String password)
     {
@@ -104,6 +106,7 @@ public class IcebergNessieConfig
 
     @Config("iceberg.nessie.auth.bearer.token")
     @ConfigDescription("The token to use with BEARER authentication")
+    @ConfigSecuritySensitive
     public IcebergNessieConfig setBearerToken(String bearerToken)
     {
         this.bearerToken = bearerToken;

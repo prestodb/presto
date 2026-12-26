@@ -14,6 +14,7 @@
 package com.facebook.presto.elasticsearch;
 
 import com.facebook.airlift.configuration.Config;
+import com.facebook.airlift.configuration.ConfigSecuritySensitive;
 import jakarta.validation.constraints.NotNull;
 
 import java.util.Optional;
@@ -45,6 +46,7 @@ public class AwsSecurityConfig
     }
 
     @Config("elasticsearch.aws.secret-key")
+    @ConfigSecuritySensitive
     public AwsSecurityConfig setSecretKey(String key)
     {
         this.secretKey = key;

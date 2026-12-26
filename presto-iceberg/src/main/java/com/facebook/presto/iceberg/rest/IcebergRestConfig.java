@@ -104,6 +104,7 @@ public class IcebergRestConfig
 
     @Config("iceberg.rest.auth.oauth2.credential")
     @ConfigDescription("The credential to use for OAUTH2 authentication")
+    @ConfigSecuritySensitive
     public IcebergRestConfig setCredential(String credential)
     {
         this.credential = credential;
@@ -117,6 +118,7 @@ public class IcebergRestConfig
 
     @Config("iceberg.rest.auth.oauth2.token")
     @ConfigDescription("The Bearer token to use for OAUTH2 authentication")
+    @ConfigSecuritySensitive
     public IcebergRestConfig setToken(String token)
     {
         this.token = token;

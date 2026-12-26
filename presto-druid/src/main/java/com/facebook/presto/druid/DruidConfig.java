@@ -183,6 +183,7 @@ public class DruidConfig
     }
 
     @Config("druid.basic.authentication.password")
+    @ConfigSecuritySensitive
     public DruidConfig setBasicAuthenticationPassword(String basicAuthenticationPassword)
     {
         this.basicAuthenticationPassword = basicAuthenticationPassword;
