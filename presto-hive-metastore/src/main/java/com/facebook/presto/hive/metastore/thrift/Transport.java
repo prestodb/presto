@@ -22,6 +22,8 @@ import org.apache.thrift.transport.TTransport;
 import org.apache.thrift.transport.TTransportException;
 
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -36,6 +38,7 @@ public final class Transport
     public static TTransport create(
             HostAndPort address,
             Optional<SSLContext> sslContext,
+            boolean verifyHostnames,
             Optional<HostAndPort> socksProxy,
             int timeoutMillis,
             HiveMetastoreAuthentication authentication,
@@ -43,7 +46,7 @@ public final class Transport
             throws TTransportException
     {
         try {
-            TTransport rawTransport = createRaw(address, sslContext, socksProxy, timeoutMillis);
+            TTransport rawTransport = createRaw(address, sslContext, verifyHostnames, socksProxy, timeoutMillis);
             TTransport authenticatedTransport = authentication.authenticate(rawTransport, address.getHost(), tokenString);
             if (!authenticatedTransport.isOpen()) {
                 authenticatedTransport.open();
@@ -57,7 +60,7 @@ public final class Transport
 
     private Transport() {}
 
-    private static TTransport createRaw(HostAndPort address, Optional<SSLContext> sslContext, Optional<HostAndPort> socksProxy, int timeoutMillis)
+    private static TTransport createRaw(HostAndPort address, Optional<SSLContext> sslContext, boolean verifyHostnames, Optional<HostAndPort> socksProxy, int timeoutMillis)
             throws TTransportException
     {
         Proxy proxy = socksProxy
@@ -70,10 +73,15 @@ public final class Transport
             socket.setSoTimeout(timeoutMillis);
 
             if (sslContext.isPresent()) {
-                // SSL will connect to the SOCKS address when present
-                HostAndPort sslConnectAddress = socksProxy.orElse(address);
-
-                socket = sslContext.get().getSocketFactory().createSocket(socket, sslConnectAddress.getHost(), sslConnectAddress.getPort(), true);
+                // The TLS peer is the metastore, also when the connection goes through a SOCKS proxy
+                SSLSocket sslSocket = (SSLSocket) sslContext.get().getSocketFactory().createSocket(socket, address.getHost(), address.getPort(), true);
+                socket = sslSocket;
+                if (verifyHostnames) {
+                    // Checks during the handshake that the certificate is issued for the host name of the metastore
+                    SSLParameters sslParameters = sslSocket.getSSLParameters();
+                    sslParameters.setEndpointIdentificationAlgorithm("HTTPS");
+                    sslSocket.setSSLParameters(sslParameters);
+                }
             }
             return new TSocket(socket);
         }
