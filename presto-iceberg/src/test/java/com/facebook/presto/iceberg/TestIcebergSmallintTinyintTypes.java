@@ -177,4 +177,60 @@ public class TestIcebergSmallintTinyintTypes
         assertEquals(result.getMaterializedRows().get(0).getField(2), 1000);
         assertUpdate("DROP TABLE " + tableName);
     }
+
+    @Test
+    public void testCreateTableAsSelectWithSmallint()
+    {
+        String tableName = "test_ctas_smallint";
+        assertUpdate("DROP TABLE IF EXISTS " + tableName);
+        assertUpdate("CREATE TABLE " + tableName + " AS " +
+                "SELECT * FROM (VALUES (SMALLINT '1', 1), (SMALLINT '-32768', 2), (SMALLINT '32767', 3), (CAST(NULL AS SMALLINT), 4)) AS v(x, id)", 4);
+        assertQuery("SELECT x, id FROM " + tableName + " ORDER BY id", "VALUES (1, 1), (-32768, 2), (32767, 3), (CAST(NULL AS INTEGER), 4)");
+        assertQuery("SELECT column_name, data_type FROM information_schema.columns WHERE table_name = '" + tableName + "'", "VALUES ('x', 'integer'), ('id', 'integer')");
+        assertUpdate("DROP TABLE " + tableName);
+    }
+
+    @Test
+    public void testCreateTableAsSelectWithTinyint()
+    {
+        String tableName = "test_ctas_tinyint";
+        assertUpdate("DROP TABLE IF EXISTS " + tableName);
+        assertUpdate("CREATE TABLE " + tableName + " AS " +
+                "SELECT * FROM (VALUES (TINYINT '1', 1), (TINYINT '-128', 2), (TINYINT '127', 3), (CAST(NULL AS TINYINT), 4)) AS v(x, id)", 4);
+        assertQuery("SELECT x, id FROM " + tableName + " ORDER BY id", "VALUES (1, 1), (-128, 2), (127, 3), (CAST(NULL AS INTEGER), 4)");
+        assertUpdate("DROP TABLE " + tableName);
+    }
+
+    @Test
+    public void testCreateTableAsSelectWithSmallintTinyintOrc()
+    {
+        String tableName = "test_ctas_smallint_tinyint_orc";
+        assertUpdate("DROP TABLE IF EXISTS " + tableName);
+        assertUpdate("CREATE TABLE " + tableName + " WITH (format = 'ORC') AS " +
+                "SELECT * FROM (VALUES (SMALLINT '-5', TINYINT '-6', 1), (CAST(NULL AS SMALLINT), CAST(NULL AS TINYINT), 2), (SMALLINT '7', TINYINT '8', 3)) AS v(s, t, id)", 3);
+        assertQuery("SELECT s, t, id FROM " + tableName + " ORDER BY id", "VALUES (-5, -6, 1), (CAST(NULL AS INTEGER), CAST(NULL AS INTEGER), 2), (7, 8, 3)");
+        assertUpdate("DROP TABLE " + tableName);
+    }
+
+    @Test
+    public void testCreateTableAsSelectWithAllNullSmallint()
+    {
+        String tableName = "test_ctas_all_null_smallint";
+        assertUpdate("DROP TABLE IF EXISTS " + tableName);
+        assertUpdate("CREATE TABLE " + tableName + " AS SELECT CAST(NULL AS SMALLINT) AS x", 1);
+        assertQuery("SELECT x FROM " + tableName, "VALUES CAST(NULL AS INTEGER)");
+        assertUpdate("DROP TABLE " + tableName);
+    }
+
+    @Test
+    public void testCreatePartitionedTableAsSelectWithSmallintTinyint()
+    {
+        String tableName = "test_ctas_partitioned_smallint_tinyint";
+        assertUpdate("DROP TABLE IF EXISTS " + tableName);
+        assertUpdate("CREATE TABLE " + tableName + " WITH (partitioning = ARRAY['s', 't']) AS " +
+                "SELECT * FROM (VALUES (1, SMALLINT '10', TINYINT '1'), (2, SMALLINT '20', TINYINT '2'), (3, CAST(NULL AS SMALLINT), CAST(NULL AS TINYINT))) AS v(id, s, t)", 3);
+        assertQuery("SELECT id, s, t FROM " + tableName + " ORDER BY id", "VALUES (1, 10, 1), (2, 20, 2), (3, CAST(NULL AS INTEGER), CAST(NULL AS INTEGER))");
+        assertQuery("SELECT id FROM " + tableName + " WHERE s = 20", "VALUES 2");
+        assertUpdate("DROP TABLE " + tableName);
+    }
 }

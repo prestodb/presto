@@ -17,6 +17,7 @@ import com.facebook.airlift.json.JsonCodec;
 import com.facebook.presto.common.Page;
 import com.facebook.presto.common.block.Block;
 import com.facebook.presto.common.block.BlockBuilder;
+import com.facebook.presto.common.block.DictionaryBlock;
 import com.facebook.presto.common.block.RunLengthEncodedBlock;
 import com.facebook.presto.common.block.SortOrder;
 import com.facebook.presto.common.function.SqlFunctionProperties;
@@ -319,7 +320,7 @@ public class IcebergPageSink
 
     private void writePage(Page page)
     {
-        Page pageWithWriteDefaults = convertGeospatialChannels(fillWriteDefaults(page));
+        Page pageWithWriteDefaults = convertGeospatialChannels(fillWriteDefaults(widenSmallintAndTinyintChannels(page)));
         int[] writerIndexes = getWriterIndexes(pageWithWriteDefaults);
 
         // position count for each writer
@@ -371,6 +372,75 @@ public class IcebergPageSink
                 writers.set(index, null);
             }
         }
+    }
+
+    /**
+     * Iceberg has no SMALLINT or TINYINT type, so those columns are stored as INTEGER.
+     * INSERT casts the input to the stored column type, but CREATE TABLE AS SELECT writes
+     * the query output as is, so a SMALLINT or TINYINT column arrives as a ShortArrayBlock
+     * or ByteArrayBlock (possibly dictionary or run-length encoded). The INTEGER writer
+     * reads ints, so widen such blocks to IntArrayBlock before partitioning and writing.
+     */
+    private Page widenSmallintAndTinyintChannels(Page page)
+    {
+        Block[] blocks = null;
+        for (int channel = 0; channel < page.getChannelCount() && channel < inputColumns.size(); channel++) {
+            if (!IntegerType.INTEGER.equals(inputColumns.get(channel).getType())) {
+                continue;
+            }
+            Block block = page.getBlock(channel);
+            Optional<Boolean> tinyint = narrowIntegerEncoding(block);
+            if (!tinyint.isPresent()) {
+                continue;
+            }
+            if (blocks == null) {
+                blocks = new Block[page.getChannelCount()];
+                for (int i = 0; i < blocks.length; i++) {
+                    blocks[i] = page.getBlock(i);
+                }
+            }
+            blocks[channel] = widenToInteger(block, tinyint.get());
+        }
+        return blocks == null ? page : new Page(page.getPositionCount(), blocks);
+    }
+
+    // Returns true if the block holds TINYINT values, false if it holds SMALLINT values,
+    // and empty if it holds neither.
+    private static Optional<Boolean> narrowIntegerEncoding(Block block)
+    {
+        Block loaded = block.getLoadedBlock();
+        if (loaded instanceof DictionaryBlock) {
+            return narrowIntegerEncoding(((DictionaryBlock) loaded).getDictionary());
+        }
+        if (loaded instanceof RunLengthEncodedBlock) {
+            return narrowIntegerEncoding(((RunLengthEncodedBlock) loaded).getValue());
+        }
+        String encoding = loaded.getEncodingName();
+        if (encoding.equals("BYTE_ARRAY")) {
+            return Optional.of(true);
+        }
+        if (encoding.equals("SHORT_ARRAY")) {
+            return Optional.of(false);
+        }
+        return Optional.empty();
+    }
+
+    private static Block widenToInteger(Block block, boolean tinyint)
+    {
+        int positionCount = block.getPositionCount();
+        BlockBuilder builder = IntegerType.INTEGER.createBlockBuilder(null, positionCount);
+        for (int position = 0; position < positionCount; position++) {
+            if (block.isNull(position)) {
+                builder.appendNull();
+            }
+            else if (tinyint) {
+                IntegerType.INTEGER.writeLong(builder, block.getByte(position));
+            }
+            else {
+                IntegerType.INTEGER.writeLong(builder, block.getShort(position));
+            }
+        }
+        return builder.build();
     }
 
     /**
