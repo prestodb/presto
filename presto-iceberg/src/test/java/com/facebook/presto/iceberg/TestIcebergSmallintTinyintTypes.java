@@ -233,4 +233,67 @@ public class TestIcebergSmallintTinyintTypes
         assertQuery("SELECT id FROM " + tableName + " WHERE s = 20", "VALUES 2");
         assertUpdate("DROP TABLE " + tableName);
     }
+
+    @Test
+    public void testCreateTableAsSelectWithNestedSmallintTinyint()
+    {
+        String tableName = "test_ctas_nested_smallint_tinyint";
+        assertUpdate("DROP TABLE IF EXISTS " + tableName);
+        assertUpdate("CREATE TABLE " + tableName + " AS SELECT * FROM (VALUES " +
+                "(1, ARRAY[SMALLINT '1', SMALLINT '-32768', CAST(NULL AS SMALLINT), SMALLINT '32767'], ARRAY[TINYINT '1', TINYINT '-128', TINYINT '127'], " +
+                "MAP(ARRAY[SMALLINT '5', SMALLINT '6'], ARRAY[TINYINT '7', CAST(NULL AS TINYINT)]), " +
+                "CAST(ROW(SMALLINT '10', TINYINT '-11', 'a') AS ROW(s SMALLINT, t TINYINT, v VARCHAR)), ARRAY[ARRAY[SMALLINT '3'], ARRAY[CAST(NULL AS SMALLINT)]], " +
+                "ARRAY[TRUE, FALSE, NULL], ARRAY[CAST(ROW(SMALLINT '8', TRUE) AS ROW(s SMALLINT, b BOOLEAN))]), " +
+                "(2, CAST(NULL AS ARRAY(SMALLINT)), CAST(NULL AS ARRAY(TINYINT)), CAST(NULL AS MAP(SMALLINT, TINYINT)), " +
+                "CAST(NULL AS ROW(s SMALLINT, t TINYINT, v VARCHAR)), CAST(NULL AS ARRAY(ARRAY(SMALLINT))), CAST(NULL AS ARRAY(BOOLEAN)), CAST(NULL AS ARRAY(ROW(s SMALLINT, b BOOLEAN)))), " +
+                "(3, ARRAY[], ARRAY[], MAP(ARRAY[], ARRAY[]), CAST(ROW(CAST(NULL AS SMALLINT), CAST(NULL AS TINYINT), NULL) AS ROW(s SMALLINT, t TINYINT, v VARCHAR)), ARRAY[], ARRAY[], ARRAY[])" +
+                ") AS v(id, a_s, a_t, m, r, aa, a_b, a_r)", 3);
+        assertQuery("SELECT column_name, data_type FROM information_schema.columns WHERE table_name = '" + tableName + "'",
+                "VALUES ('id', 'integer'), ('a_s', 'array(integer)'), ('a_t', 'array(integer)'), ('m', 'map(integer, integer)'), " +
+                        "('r', 'row(\"s\" integer, \"t\" integer, \"v\" varchar)'), ('aa', 'array(array(integer))'), ('a_b', 'array(boolean)'), ('a_r', 'array(row(\"s\" integer, \"b\" boolean))')");
+        MaterializedResult result = computeActual("SELECT id, a_s, a_t, json_format(CAST(m AS JSON)), r, aa, a_b, a_r FROM " + tableName + " ORDER BY id");
+        assertEquals(result.getMaterializedRows().toString(),
+                "[[1, [1, -32768, null, 32767], [1, -128, 127], {\"5\":7,\"6\":null}, [10, -11, a], [[3], [null]], [true, false, null], [[8, true]]], " +
+                        "[2, null, null, null, null, null, null, null], " +
+                        "[3, [], [], {}, [null, null, null], [], [], []]]");
+        assertUpdate("DROP TABLE " + tableName);
+    }
+
+    @Test
+    public void testCreateTableAsSelectWithNestedSmallintTinyintOrc()
+    {
+        String tableName = "test_ctas_nested_smallint_tinyint_orc";
+        assertUpdate("DROP TABLE IF EXISTS " + tableName);
+        assertUpdate("CREATE TABLE " + tableName + " WITH (format = 'ORC') AS SELECT * FROM (VALUES " +
+                "(1, ARRAY[SMALLINT '-5', SMALLINT '6'], MAP(ARRAY[TINYINT '1'], ARRAY[SMALLINT '2']), CAST(ROW(TINYINT '3', ARRAY[SMALLINT '4', NULL]) AS ROW(t TINYINT, a ARRAY(SMALLINT)))), " +
+                "(2, CAST(NULL AS ARRAY(SMALLINT)), CAST(NULL AS MAP(TINYINT, SMALLINT)), CAST(NULL AS ROW(t TINYINT, a ARRAY(SMALLINT))))" +
+                ") AS v(id, a, m, r)", 2);
+        MaterializedResult result = computeActual("SELECT id, a, json_format(CAST(m AS JSON)), r FROM " + tableName + " ORDER BY id");
+        assertEquals(result.getMaterializedRows().toString(), "[[1, [-5, 6], {\"1\":2}, [3, [4, null]]], [2, null, null, null]]");
+        assertUpdate("DROP TABLE " + tableName);
+    }
+
+    @Test
+    public void testCreatePartitionedTableAsSelectWithNestedSmallint()
+    {
+        String tableName = "test_ctas_partitioned_nested_smallint";
+        assertUpdate("DROP TABLE IF EXISTS " + tableName);
+        assertUpdate("CREATE TABLE " + tableName + " WITH (partitioning = ARRAY['id']) AS " +
+                "SELECT * FROM (VALUES (1, ARRAY[SMALLINT '10', SMALLINT '20']), (2, ARRAY[SMALLINT '30']), (1, ARRAY[TINYINT '40'])) AS v(id, a)", 3);
+        assertQuery("SELECT id, a[1] FROM " + tableName + " ORDER BY id, a[1]", "VALUES (1, 10), (1, 40), (2, 30)");
+        assertQuery("SELECT a[1] FROM " + tableName + " WHERE id = 2", "VALUES 30");
+        assertUpdate("DROP TABLE " + tableName);
+    }
+
+    @Test
+    public void testInsertNestedSmallintStillWorks()
+    {
+        String tableName = "test_insert_nested_smallint";
+        assertUpdate("DROP TABLE IF EXISTS " + tableName);
+        assertUpdate("CREATE TABLE " + tableName + " (id INTEGER, a ARRAY(SMALLINT), r ROW(s SMALLINT, t TINYINT))");
+        assertUpdate("INSERT INTO " + tableName + " VALUES (1, ARRAY[SMALLINT '1', NULL], CAST(ROW(SMALLINT '2', TINYINT '3') AS ROW(s SMALLINT, t TINYINT)))", 1);
+        MaterializedResult result = computeActual("SELECT id, a, r FROM " + tableName);
+        assertEquals(result.getMaterializedRows().toString(), "[[1, [1, null], [2, 3]]]");
+        assertUpdate("DROP TABLE " + tableName);
+    }
 }
