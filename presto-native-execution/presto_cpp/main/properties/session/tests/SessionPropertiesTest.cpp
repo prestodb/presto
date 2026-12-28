@@ -63,6 +63,8 @@ TEST_F(SessionPropertiesTest, validateMapping) {
       {SessionProperties::kMaxSpillFileSize,
        core::QueryConfig::kMaxSpillFileSize},
       {SessionProperties::kMaxSpillBytes, core::QueryConfig::kMaxSpillBytes},
+      {SessionProperties::kSpillPrefixSortMaxBytes,
+       core::QueryConfig::kSpillPrefixSortMaxBytes},
       {SessionProperties::kHashProbeBloomFilterPushdownMaxSize,
        core::QueryConfig::kHashProbeBloomFilterPushdownMaxSize},
       {SessionProperties::kRpcRateLimiterAdaptiveEnabled,
