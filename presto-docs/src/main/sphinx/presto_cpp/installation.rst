@@ -91,6 +91,7 @@ Create the file ``coordinator/etc/jvm.config`` with the following content. These
    -XX:+HeapDumpOnOutOfMemoryError
    -XX:+ExitOnOutOfMemoryError
    -Djdk.attach.allowAttachSelf=true
+   # Required on Java 17 for reflective access used by configured catalogs
    --add-opens=java.base/java.io=ALL-UNNAMED
    --add-opens=java.base/java.lang=ALL-UNNAMED
    --add-opens=java.base/java.lang.ref=ALL-UNNAMED
