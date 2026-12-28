@@ -20,6 +20,7 @@ import org.testng.annotations.Test;
 
 import static com.facebook.presto.sessionpropertyproviders.NativeWorkerSessionPropertyProvider.NATIVE_HASH_PROBE_BLOOM_FILTER_PUSHDOWN_MAX_SIZE;
 import static com.facebook.presto.sessionpropertyproviders.NativeWorkerSessionPropertyProvider.NATIVE_PREFIXSORT_MAX_STRING_PREFIX_LENGTH;
+import static com.facebook.presto.sessionpropertyproviders.NativeWorkerSessionPropertyProvider.NATIVE_PREFIXSORT_PACKED_PREFIX_ENABLED;
 import static com.facebook.presto.sessionpropertyproviders.NativeWorkerSessionPropertyProvider.NATIVE_RPC_CONGESTION_ASYNC_GROWTH_MAX_WINDOW;
 import static com.facebook.presto.sessionpropertyproviders.NativeWorkerSessionPropertyProvider.NATIVE_RPC_CONGESTION_BATCH_START_WINDOW;
 import static com.facebook.presto.sessionpropertyproviders.NativeWorkerSessionPropertyProvider.NATIVE_SPILL_PREFIXSORT_MAX_BYTES;
@@ -133,5 +134,19 @@ public class TestNativeWorkerSessionPropertyProvider
 
         PrestoException exception = expectThrows(PrestoException.class, () -> spillMaxBytes.decode(-1L));
         assertEquals(exception.getErrorCode(), INVALID_SESSION_PROPERTY.toErrorCode());
+    }
+
+    @Test
+    public void testPrefixSortPackedPrefixEnabledRegistered()
+    {
+        NativeWorkerSessionPropertyProvider provider = new NativeWorkerSessionPropertyProvider(
+                new FeaturesConfig().setNativeExecutionEnabled(true));
+
+        PropertyMetadata<?> packedPrefix = provider.getSessionProperties().stream()
+                .filter(metadata -> metadata.getName().equals(NATIVE_PREFIXSORT_PACKED_PREFIX_ENABLED))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("Property is not registered"));
+        assertEquals(packedPrefix.getDefaultValue(), true);
+        assertEquals(packedPrefix.decode(false), false);
     }
 }
