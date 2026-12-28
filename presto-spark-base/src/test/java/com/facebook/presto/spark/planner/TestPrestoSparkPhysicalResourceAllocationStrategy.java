@@ -35,8 +35,10 @@ import com.facebook.presto.sql.planner.iterative.rule.test.PlanBuilder;
 import com.facebook.presto.testing.TestingMetadata;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.Iterators;
 import org.testng.annotations.Test;
 
+import java.util.Iterator;
 import java.util.List;
 
 import static com.facebook.presto.SystemSessionProperties.HASH_PARTITION_COUNT;
@@ -60,17 +62,18 @@ public class TestPrestoSparkPhysicalResourceAllocationStrategy
     private static class MockedMetadata
             extends AbstractMockMetadata
     {
-        private final Estimate tableSizeEstimate;
+        private final Iterator<Estimate> tableSizeEstimates;
 
-        public MockedMetadata(Estimate mockedTableSizeEstimate)
+        // Table scans get the given estimates in turn
+        public MockedMetadata(Estimate... mockedTableSizeEstimates)
         {
-            this.tableSizeEstimate = mockedTableSizeEstimate;
+            this.tableSizeEstimates = Iterators.cycle(mockedTableSizeEstimates);
         }
 
         @Override
         public TableStatistics getTableStatistics(Session session, TableHandle tableHandle, List<ColumnHandle> columnHandles, Constraint<ColumnHandle> constraint)
         {
-            return TableStatistics.builder().setRowCount(Estimate.of(100)).setTotalSize(tableSizeEstimate).build();
+            return TableStatistics.builder().setRowCount(Estimate.of(100)).setTotalSize(tableSizeEstimates.next()).build();
         }
     }
 
@@ -138,6 +141,20 @@ public class TestPrestoSparkPhysicalResourceAllocationStrategy
         PhysicalResourceSettings settingsHolder = getSettingsHolder(testSessionWithAllocation, mockedUnknownMetadata);
         assertEquals(settingsHolder.getHashPartitionCount(), 150);
         assertEquals(settingsHolder.getMaxExecutorCount(), 100);
+    }
+
+    @Test
+    public void testUnknownEstimateDoesNotDisableTuningOfLargeKnownInput()
+    {
+        PhysicalResourceSettings settingsHolder = getSettingsHolder(testSessionWithAllocation, new MockedMetadata(Estimate.of(100_000), Estimate.unknown()));
+        assertEquals(settingsHolder, new PhysicalResourceSettings(1000, 500, true, true));
+    }
+
+    @Test
+    public void testUnknownEstimateDoesNotLowerDefaults()
+    {
+        PhysicalResourceSettings settingsHolder = getSettingsHolder(testSessionWithAllocation, new MockedMetadata(Estimate.of(1000), Estimate.unknown()));
+        assertEquals(settingsHolder, new PhysicalResourceSettings(150, 100, false, false));
     }
 
     @Test
