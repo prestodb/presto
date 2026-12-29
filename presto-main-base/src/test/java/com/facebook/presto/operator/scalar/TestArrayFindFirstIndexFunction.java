@@ -38,6 +38,7 @@ public class TestArrayFindFirstIndexFunction
     {
         assertFunction("find_first_index(ARRAY [5, 6], 2, x -> x = 5)", BIGINT, null);
         assertFunction("find_first_index(ARRAY [5, 6], 4, x -> x > 0)", BIGINT, null);
+        assertFunction("find_first_index(ARRAY [5, 6], 9223372036854775807, x -> x > 0)", BIGINT, null);
         assertFunction("find_first_index(ARRAY [5, 6, 7, 8], 3, x -> x > 5)", BIGINT, 3L);
         assertFunction("find_first_index(ARRAY [3, 4, 5, 6], 2, x -> x > 0)", BIGINT, 2L);
         assertFunction("find_first_index(ARRAY [3, 4, 5, 6], 2, x -> x < 4)", BIGINT, null);
@@ -52,6 +53,7 @@ public class TestArrayFindFirstIndexFunction
     {
         assertFunction("find_first_index(ARRAY [5, 6], -2, x -> x > 5)", BIGINT, null);
         assertFunction("find_first_index(ARRAY [5, 6], -4, x -> x > 0)", BIGINT, null);
+        assertFunction("find_first_index(ARRAY [5, 6], -9223372036854775807 - 1, x -> x > 0)", BIGINT, null);
         assertFunction("find_first_index(ARRAY [5, 6, 7, 8], -2, x -> x > 5)", BIGINT, 3L);
         assertFunction("find_first_index(ARRAY [9, 6, 3, 8], -2, x -> x > 5)", BIGINT, 2L);
         assertFunction("find_first_index(ARRAY [3, 4, 5, 6], -2, x -> x > 0)", BIGINT, 3L);
