@@ -155,7 +155,7 @@ public class CanonicalTableScanNode
         {
             return new CanonicalTableHandle(
                     tableHandle.getConnectorId(),
-                    tableHandle.getConnectorHandle(),
+                    tableHandle.getConnectorHandle().getCanonicalTableHandle(strategy),
                     tableHandle.getLayout().map(layout -> layout.getIdentifier(Optional.empty(), strategy)),
                     tableHandle.getLayout());
         }
