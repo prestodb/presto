@@ -198,10 +198,7 @@ public abstract class AbstractTestNativeIcebergV3Ddl
         dropTable(table);
     }
 
-    // TODO: Enable once the Velox submodule includes facebookincubator/velox#19706. Before it, a native
-    // UPDATE or MERGE that commits reports each updated row twice (once for its delete, once for its
-    // re-insert), so the row-count check fails even though the table is correct.
-    @Test(enabled = false)
+    @Test
     public void testRowLevelDmlOnV3()
     {
         // Each statement gets its own table, so its outcome cannot affect the others.
