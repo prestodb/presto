@@ -41,7 +41,7 @@ jobs:
         - /usr:/host_usr
         - /opt:/host_opt
     concurrency:
-      group: ${{ github.workflow }}-prestocpp-linux-build-${{ github.event.pull_request.number }}
+      group: ${{ github.workflow }}-prestocpp-linux-build-${{ github.ref }}
       cancel-in-progress: true
     env:
       CCACHE_DIR: "${{ github.workspace }}/ccache"
