@@ -714,6 +714,10 @@ pre {
     border: 1px #3a3a3a solid;
 }
 
+#query, #query-root #prepared-query {
+    padding: 0;
+}
+
 .nowrap {
     white-space: nowrap;
 }

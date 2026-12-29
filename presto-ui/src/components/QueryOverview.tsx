@@ -1402,7 +1402,8 @@ export default function QueryOverview({ data, show }: { data: QueryData; show: b
     };
 
     useEffect(() => {
-        $("#query").each((i, block) => {
+        $("#query-text").each((i, block) => {
+            block.textContent = data.query;
             // @ts-expect-error - hljs is not typed
             hljs.highlightBlock(block);
         });
