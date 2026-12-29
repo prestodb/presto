@@ -16,6 +16,7 @@ package com.facebook.presto.execution;
 import com.facebook.presto.Session;
 import com.facebook.presto.common.CatalogSchemaName;
 import com.facebook.presto.common.QualifiedObjectName;
+import com.facebook.presto.common.type.RowType;
 import com.facebook.presto.execution.warnings.WarningCollectorConfig;
 import com.facebook.presto.metadata.AbstractMockMetadata;
 import com.facebook.presto.metadata.Catalog;
@@ -31,7 +32,10 @@ import com.facebook.presto.spi.TableMetadata;
 import com.facebook.presto.spi.TestingColumnHandle;
 import com.facebook.presto.spi.analyzer.MetadataResolver;
 import com.facebook.presto.spi.analyzer.ViewDefinition;
+import com.facebook.presto.spi.connector.ConnectorCapabilities;
+import com.facebook.presto.spi.derivedcolumns.DerivedColumnSpec;
 import com.facebook.presto.spi.security.AccessDeniedException;
+import com.facebook.presto.sql.analyzer.SemanticException;
 import com.facebook.presto.sql.tree.DropColumn;
 import com.facebook.presto.sql.tree.Identifier;
 import com.facebook.presto.sql.tree.QualifiedName;
@@ -43,21 +47,27 @@ import com.facebook.presto.testing.TestingWarningCollectorConfig;
 import com.facebook.presto.transaction.TransactionManager;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static com.facebook.airlift.concurrent.MoreFutures.getFutureValue;
 import static com.facebook.presto.common.type.BigintType.BIGINT;
+import static com.facebook.presto.spi.connector.ConnectorCapabilities.SUPPORTS_DERIVED_COLUMNS;
+import static com.facebook.presto.spi.derivedcolumns.DerivedColumnType.PERSISTENT;
 import static com.facebook.presto.testing.TestingAccessControlManager.TestingPrivilegeType.ALTER_COLUMN;
 import static com.facebook.presto.testing.TestingAccessControlManager.TestingPrivilegeType.DROP_COLUMN;
 import static com.facebook.presto.testing.TestingAccessControlManager.privilege;
 import static com.facebook.presto.testing.TestingSession.createBogusTestingCatalog;
 import static com.facebook.presto.testing.TestingSession.testSessionBuilder;
 import static com.facebook.presto.transaction.InMemoryTransactionManager.createTestTransactionManager;
+import static com.google.common.collect.ImmutableMap.toImmutableMap;
+import static com.google.common.collect.MoreCollectors.onlyElement;
 import static java.util.Collections.emptyList;
 import static java.util.Objects.requireNonNull;
 import static org.testng.Assert.assertEquals;
@@ -65,6 +75,7 @@ import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
+import static org.testng.Assert.expectThrows;
 
 @Test(singleThreaded = true)
 public class TestDropColumnTask
@@ -172,6 +183,81 @@ public class TestDropColumnTask
         assertNull(metadata.droppedColumn);
     }
 
+    @Test
+    public void testDropColumnReferencedByDerivedColumn()
+    {
+        useTableWithDerivedColumns();
+        SemanticException e = expectThrows(SemanticException.class, () -> execute(dropColumn(QualifiedName.of("x"), false)));
+        assertEquals(e.getMessage(), "Cannot drop column 'x': derived column 'x_doubled' depends on it");
+        assertEquals(metadata.dropColumnCalls, 0);
+    }
+
+    @Test
+    public void testDropDerivedColumn()
+    {
+        useTableWithDerivedColumns();
+        execute(dropColumn(QualifiedName.of("x_doubled"), false));
+
+        assertEquals(metadata.droppedColumn, new TestingColumnHandle("x_doubled"));
+        assertEquals(metadata.dropColumnCalls, 1);
+    }
+
+    @Test
+    public void testDropColumnNotReferencedByDerivedColumn()
+    {
+        useTableWithDerivedColumns();
+        execute(dropColumn(QualifiedName.of("y"), false));
+
+        assertEquals(metadata.droppedColumn, new TestingColumnHandle("y"));
+        assertEquals(metadata.dropColumnCalls, 1);
+    }
+
+    @Test
+    public void testDropFieldOfColumnReferencedByDerivedColumn()
+    {
+        useTableWithDerivedColumns();
+        SemanticException e = expectThrows(SemanticException.class, () -> execute(dropColumn(QualifiedName.of("info", "age"), false)));
+        assertEquals(e.getMessage(), "Cannot alter nested fields of column 'info': derived column 'info_age' depends on it");
+        assertEquals(metadata.dropFieldCalls, 0);
+    }
+
+    @Test
+    public void testDropFieldOfDerivedColumn()
+    {
+        useTableWithDerivedColumns();
+        SemanticException e = expectThrows(SemanticException.class, () -> execute(dropColumn(QualifiedName.of("x_doubled", "f"), false)));
+        assertEquals(e.getMessage(), "Cannot alter nested fields of derived column 'x_doubled'");
+        assertEquals(metadata.dropFieldCalls, 0);
+    }
+
+    private void useTableWithDerivedColumns()
+    {
+        metadata.setConnectorCapabilities(SUPPORTS_DERIVED_COLUMNS);
+        metadata.setColumns(
+                column("x"),
+                column("y"),
+                ColumnMetadata.builder().setName("info").setType(RowType.from(ImmutableList.of(RowType.field("age", BIGINT)))).build(),
+                derivedColumn("x_doubled", "x * 2"),
+                derivedColumn("info_age", "info.age"));
+    }
+
+    private static ColumnMetadata column(String name)
+    {
+        return ColumnMetadata.builder()
+                .setName(name)
+                .setType(BIGINT)
+                .build();
+    }
+
+    private static ColumnMetadata derivedColumn(String name, String expression)
+    {
+        return ColumnMetadata.builder()
+                .setName(name)
+                .setType(BIGINT)
+                .setDerivedColumnSpec(Optional.of(new DerivedColumnSpec(PERSISTENT, expression, name, 1, "bigint")))
+                .build();
+    }
+
     private static DropColumn dropColumn(QualifiedName column, boolean columnExists)
     {
         return new DropColumn(QualifiedName.of(TABLE_NAME), column, false, columnExists);
@@ -187,6 +273,9 @@ public class TestDropColumnTask
     {
         private final ConnectorId catalogHandle;
         private final TableHandle tableHandle;
+        // Two visible columns by default, so the "Cannot drop the only column in a table" check does not apply to "x"
+        private List<ColumnMetadata> columns = ImmutableList.of(column("x"), column("y"));
+        private Set<ConnectorCapabilities> connectorCapabilities = ImmutableSet.of();
         private ColumnHandle droppedColumn;
         private int dropColumnCalls;
         private List<String> receivedFieldPath;
@@ -272,16 +361,17 @@ public class TestDropColumnTask
         @Override
         public Map<String, ColumnHandle> getColumnHandles(Session session, TableHandle tableHandle)
         {
-            // Two visible columns, so the "Cannot drop the only column in a table" check does not apply to "x"
-            return ImmutableMap.of(
-                    "x", new TestingColumnHandle("x"),
-                    "y", new TestingColumnHandle("y"));
+            return columns.stream()
+                    .collect(toImmutableMap(ColumnMetadata::getName, column -> new TestingColumnHandle(column.getName())));
         }
 
         @Override
         public ColumnMetadata getColumnMetadata(Session session, TableHandle tableHandle, ColumnHandle columnHandle)
         {
-            return column(((TestingColumnHandle) columnHandle).getName());
+            String name = ((TestingColumnHandle) columnHandle).getName();
+            return columns.stream()
+                    .filter(column -> column.getName().equals(name))
+                    .collect(onlyElement());
         }
 
         @Override
@@ -289,15 +379,23 @@ public class TestDropColumnTask
         {
             return new TableMetadata(
                     catalogHandle,
-                    new ConnectorTableMetadata(new SchemaTableName("schema", TABLE_NAME), ImmutableList.of(column("x"), column("y"))));
+                    new ConnectorTableMetadata(new SchemaTableName("schema", TABLE_NAME), columns));
         }
 
-        private static ColumnMetadata column(String name)
+        public void setColumns(ColumnMetadata... columns)
         {
-            return ColumnMetadata.builder()
-                    .setName(name)
-                    .setType(BIGINT)
-                    .build();
+            this.columns = ImmutableList.copyOf(columns);
+        }
+
+        @Override
+        public Set<ConnectorCapabilities> getConnectorCapabilities(Session session, ConnectorId catalogName)
+        {
+            return connectorCapabilities;
+        }
+
+        public void setConnectorCapabilities(ConnectorCapabilities... connectorCapabilities)
+        {
+            this.connectorCapabilities = ImmutableSet.copyOf(connectorCapabilities);
         }
     }
 }

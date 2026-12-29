@@ -17,6 +17,7 @@ import com.facebook.presto.Session;
 import com.facebook.presto.common.QualifiedObjectName;
 import com.facebook.presto.metadata.Metadata;
 import com.facebook.presto.spi.ColumnHandle;
+import com.facebook.presto.spi.ColumnMetadata;
 import com.facebook.presto.spi.MaterializedViewDefinition;
 import com.facebook.presto.spi.TableHandle;
 import com.facebook.presto.spi.WarningCollector;
@@ -31,6 +32,9 @@ import java.util.List;
 import java.util.Optional;
 
 import static com.facebook.presto.metadata.MetadataUtil.createQualifiedObjectName;
+import static com.facebook.presto.sql.analyzer.DerivedColumnAnalyzer.checkCanAlterNestedFields;
+import static com.facebook.presto.sql.analyzer.DerivedColumnAnalyzer.checkNoDependentDerivedColumns;
+import static com.facebook.presto.sql.analyzer.DerivedColumnAnalyzer.supportsDerivedColumns;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.MISSING_COLUMN;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.MISSING_TABLE;
 import static com.facebook.presto.sql.analyzer.SemanticErrorCode.NOT_SUPPORTED;
@@ -90,9 +94,14 @@ public class DropColumnTask
                 throw new SemanticException(NOT_SUPPORTED, statement, "Cannot drop hidden column");
             }
 
-            if (metadata.getTableMetadata(session, tableHandle).getColumns().stream()
+            List<ColumnMetadata> tableColumns = metadata.getTableMetadata(session, tableHandle).getColumns();
+            if (tableColumns.stream()
                     .filter(info -> !info.isHidden()).count() <= 1) {
                 throw new SemanticException(NOT_SUPPORTED, statement, "Cannot drop the only column in a table");
+            }
+
+            if (supportsDerivedColumns(session, metadata, tableHandle.getConnectorId())) {
+                checkNoDependentDerivedColumns(session, metadata, tableName.getCatalogName(), tableColumns, column, "drop", statement);
             }
 
             metadata.dropColumn(session, tableHandle, columnHandle);
@@ -100,6 +109,10 @@ public class DropColumnTask
         else {
             // Nested field: alters an existing column's schema, so requires ALTER COLUMN permission.
             accessControl.checkCanAlterColumn(session.getRequiredTransactionId(), session.getIdentity(), session.getAccessControlContext(), tableName);
+
+            if (supportsDerivedColumns(session, metadata, tableHandle.getConnectorId())) {
+                checkCanAlterNestedFields(session, metadata, tableName.getCatalogName(), metadata.getTableMetadata(session, tableHandle).getColumns(), normalizedParts.get(0), statement);
+            }
 
             metadata.dropField(session, tableHandle, normalizedParts, statement.isColumnExists());
         }
