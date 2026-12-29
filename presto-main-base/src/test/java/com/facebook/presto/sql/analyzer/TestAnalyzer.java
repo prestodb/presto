@@ -267,6 +267,16 @@ public class TestAnalyzer
     }
 
     @Test
+    public void testAtTimezoneFunctionWarning()
+    {
+        String warning = "at_timezone is an internal function and accepts arguments that AT TIME ZONE rejects. Use x AT TIME ZONE zone instead.";
+        assertHasWarning(analyzeWithWarnings("SELECT at_timezone(TIMESTAMP '2026-07-01 12:00:00 UTC', 'UTC')"), SEMANTIC_WARNING, warning);
+        assertHasWarning(analyzeWithWarnings("SELECT AT_TIMEZONE(TIMESTAMP '2026-07-01 12:00:00 UTC', 'UTC')"), SEMANTIC_WARNING, warning);
+        assertNoWarning(analyzeWithWarnings("SELECT TIMESTAMP '2026-07-01 12:00:00 UTC' AT TIME ZONE 'UTC'"));
+        assertNoWarning(analyzeWithWarnings("SELECT unittest.memory.at_timezone(1)"));
+    }
+
+    @Test
     public void testWindowOrderByAnalysis()
     {
         assertHasWarning(analyzeWithWarnings("SELECT SUM(x) OVER (PARTITION BY y ORDER BY 1) AS s\n" +

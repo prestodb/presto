@@ -181,6 +181,18 @@ public class AbstractAnalyzerTest
             "RETURN x * x",
             notVersioned());
 
+    protected static final SqlInvokedFunction SQL_FUNCTION_AT_TIMEZONE = new SqlInvokedFunction(
+            QualifiedObjectName.valueOf("unittest", "memory", "at_timezone"),
+            ImmutableList.of(new Parameter("x", parseTypeSignature(StandardTypes.BIGINT))),
+            parseTypeSignature(StandardTypes.BIGINT),
+            "user function named at_timezone",
+            RoutineCharacteristics.builder()
+                    .setDeterminism(DETERMINISTIC)
+                    .setNullCallClause(RETURNS_NULL_ON_NULL_INPUT)
+                    .build(),
+            "RETURN x",
+            notVersioned());
+
     protected static final SqlInvokedFunction SQL_AGGREGATE_SUM = new SqlInvokedFunction(
             QualifiedObjectName.valueOf("unittest", "memory", "sum"),
             ImmutableList.of(new Parameter("x", parseTypeSignature(StandardTypes.BIGINT))),
@@ -229,6 +241,7 @@ public class AbstractAnalyzerTest
 
         metadata.getFunctionAndTypeManager().createFunction(SQL_FUNCTION_SQUARE, true);
         metadata.getFunctionAndTypeManager().createFunction(SQL_AGGREGATE_SUM, true);
+        metadata.getFunctionAndTypeManager().createFunction(SQL_FUNCTION_AT_TIMEZONE, true);
 
         metadata.getFunctionAndTypeManager().getTableFunctionRegistry().addTableFunctions(TPCH_CONNECTOR_ID,
                 ImmutableList.of(
