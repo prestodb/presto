@@ -15,18 +15,27 @@ package com.facebook.presto.iceberg;
 
 import com.facebook.airlift.json.JsonCodec;
 import com.facebook.presto.common.Page;
+import com.facebook.presto.common.block.ArrayBlock;
 import com.facebook.presto.common.block.Block;
 import com.facebook.presto.common.block.BlockBuilder;
+import com.facebook.presto.common.block.ColumnarArray;
+import com.facebook.presto.common.block.ColumnarMap;
+import com.facebook.presto.common.block.ColumnarRow;
+import com.facebook.presto.common.block.DictionaryBlock;
+import com.facebook.presto.common.block.RowBlock;
 import com.facebook.presto.common.block.RunLengthEncodedBlock;
 import com.facebook.presto.common.block.SortOrder;
 import com.facebook.presto.common.function.SqlFunctionProperties;
+import com.facebook.presto.common.type.ArrayType;
 import com.facebook.presto.common.type.BigintType;
 import com.facebook.presto.common.type.BooleanType;
 import com.facebook.presto.common.type.DateType;
 import com.facebook.presto.common.type.DecimalType;
 import com.facebook.presto.common.type.DoubleType;
 import com.facebook.presto.common.type.IntegerType;
+import com.facebook.presto.common.type.MapType;
 import com.facebook.presto.common.type.RealType;
+import com.facebook.presto.common.type.RowType;
 import com.facebook.presto.common.type.SmallintType;
 import com.facebook.presto.common.type.TimeType;
 import com.facebook.presto.common.type.TimestampType;
@@ -319,7 +328,7 @@ public class IcebergPageSink
 
     private void writePage(Page page)
     {
-        Page pageWithWriteDefaults = convertGeospatialChannels(fillWriteDefaults(page));
+        Page pageWithWriteDefaults = convertGeospatialChannels(fillWriteDefaults(widenSmallintAndTinyintChannels(page)));
         int[] writerIndexes = getWriterIndexes(pageWithWriteDefaults);
 
         // position count for each writer
@@ -371,6 +380,165 @@ public class IcebergPageSink
                 writers.set(index, null);
             }
         }
+    }
+
+    /**
+     * Iceberg has no SMALLINT or TINYINT type, so those columns are stored as INTEGER.
+     * INSERT casts the input to the stored column type, but CREATE TABLE AS SELECT writes
+     * the query output as is, so a SMALLINT or TINYINT column arrives as a ShortArrayBlock
+     * or ByteArrayBlock (possibly dictionary or run-length encoded). The INTEGER writer
+     * reads ints, so widen such blocks to IntArrayBlock before partitioning and writing.
+     * The same applies to SMALLINT and TINYINT nested inside arrays, maps, and rows, which
+     * are also stored as INTEGER, so nested values are widened as well.
+     */
+    private Page widenSmallintAndTinyintChannels(Page page)
+    {
+        Block[] blocks = null;
+        for (int channel = 0; channel < page.getChannelCount() && channel < inputColumns.size(); channel++) {
+            Block block = page.getBlock(channel);
+            Block widened = widenNarrowIntegers(inputColumns.get(channel).getType(), block);
+            if (widened == block) {
+                continue;
+            }
+            if (blocks == null) {
+                blocks = new Block[page.getChannelCount()];
+                for (int i = 0; i < blocks.length; i++) {
+                    blocks[i] = page.getBlock(i);
+                }
+            }
+            blocks[channel] = widened;
+        }
+        return blocks == null ? page : new Page(page.getPositionCount(), blocks);
+    }
+
+    // Widens SMALLINT and TINYINT values to INTEGER, including those nested inside arrays, maps, and rows.
+    // The type is the stored Iceberg type mapped back to Presto, so nested SMALLINT and TINYINT appear as INTEGER.
+    // Returns the input block itself when nothing needs widening.
+    private static Block widenNarrowIntegers(Type type, Block block)
+    {
+        if (IntegerType.INTEGER.equals(type)) {
+            Optional<Boolean> tinyint = narrowIntegerEncoding(block);
+            if (!tinyint.isPresent()) {
+                return block;
+            }
+            return widenToInteger(block, tinyint.get());
+        }
+        if (type instanceof ArrayType) {
+            return widenArray(block, (ArrayType) type);
+        }
+        if (type instanceof MapType) {
+            return widenMap(block, (MapType) type);
+        }
+        if (type instanceof RowType) {
+            return widenRow(block, (RowType) type);
+        }
+        return block;
+    }
+
+    private static Block widenArray(Block block, ArrayType type)
+    {
+        ColumnarArray columnarArray = ColumnarArray.toColumnarArray(block.getLoadedBlock());
+        Block elements = columnarArray.getElementsBlock();
+        Block widenedElements = widenNarrowIntegers(type.getElementType(), elements);
+        if (widenedElements == elements) {
+            return block;
+        }
+
+        int positionCount = columnarArray.getPositionCount();
+        boolean[] valueIsNull = new boolean[positionCount];
+        int[] offsets = new int[positionCount + 1];
+        for (int position = 0; position < positionCount; position++) {
+            valueIsNull[position] = columnarArray.isNull(position);
+        }
+        for (int position = 0; position <= positionCount; position++) {
+            offsets[position] = columnarArray.getOffset(position);
+        }
+        return ArrayBlock.fromElementBlock(positionCount, Optional.of(valueIsNull), offsets, widenedElements);
+    }
+
+    private static Block widenMap(Block block, MapType type)
+    {
+        ColumnarMap columnarMap = ColumnarMap.toColumnarMap(block.getLoadedBlock());
+        Block keys = columnarMap.getKeysBlock();
+        Block values = columnarMap.getValuesBlock();
+        Block widenedKeys = widenNarrowIntegers(type.getKeyType(), keys);
+        Block widenedValues = widenNarrowIntegers(type.getValueType(), values);
+        if (widenedKeys == keys && widenedValues == values) {
+            return block;
+        }
+
+        int positionCount = columnarMap.getPositionCount();
+        boolean[] valueIsNull = new boolean[positionCount];
+        int[] offsets = new int[positionCount + 1];
+        for (int position = 0; position < positionCount; position++) {
+            valueIsNull[position] = columnarMap.isNull(position);
+        }
+        for (int position = 0; position <= positionCount; position++) {
+            offsets[position] = columnarMap.getOffset(position);
+        }
+        return type.createBlockFromKeyValue(positionCount, Optional.of(valueIsNull), offsets, widenedKeys, widenedValues);
+    }
+
+    private static Block widenRow(Block block, RowType type)
+    {
+        ColumnarRow columnarRow = ColumnarRow.toColumnarRow(block.getLoadedBlock());
+        List<RowType.Field> fields = type.getFields();
+        Block[] fieldBlocks = new Block[fields.size()];
+        boolean changed = false;
+        for (int i = 0; i < fields.size(); i++) {
+            Block field = columnarRow.getField(i);
+            fieldBlocks[i] = widenNarrowIntegers(fields.get(i).getType(), field);
+            changed |= fieldBlocks[i] != field;
+        }
+        if (!changed) {
+            return block;
+        }
+
+        int positionCount = columnarRow.getPositionCount();
+        boolean[] valueIsNull = new boolean[positionCount];
+        for (int position = 0; position < positionCount; position++) {
+            valueIsNull[position] = columnarRow.isNull(position);
+        }
+        return RowBlock.fromFieldBlocks(positionCount, Optional.of(valueIsNull), fieldBlocks);
+    }
+
+    // Returns true if the block holds TINYINT values, false if it holds SMALLINT values,
+    // and empty if it holds neither.
+    private static Optional<Boolean> narrowIntegerEncoding(Block block)
+    {
+        Block loaded = block.getLoadedBlock();
+        if (loaded instanceof DictionaryBlock) {
+            return narrowIntegerEncoding(((DictionaryBlock) loaded).getDictionary());
+        }
+        if (loaded instanceof RunLengthEncodedBlock) {
+            return narrowIntegerEncoding(((RunLengthEncodedBlock) loaded).getValue());
+        }
+        String encoding = loaded.getEncodingName();
+        if (encoding.equals("BYTE_ARRAY")) {
+            return Optional.of(true);
+        }
+        if (encoding.equals("SHORT_ARRAY")) {
+            return Optional.of(false);
+        }
+        return Optional.empty();
+    }
+
+    private static Block widenToInteger(Block block, boolean tinyint)
+    {
+        int positionCount = block.getPositionCount();
+        BlockBuilder builder = IntegerType.INTEGER.createBlockBuilder(null, positionCount);
+        for (int position = 0; position < positionCount; position++) {
+            if (block.isNull(position)) {
+                builder.appendNull();
+            }
+            else if (tinyint) {
+                IntegerType.INTEGER.writeLong(builder, block.getByte(position));
+            }
+            else {
+                IntegerType.INTEGER.writeLong(builder, block.getShort(position));
+            }
+        }
+        return builder.build();
     }
 
     /**
