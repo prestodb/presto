@@ -22,9 +22,7 @@ import com.facebook.presto.spi.plan.PlanNode;
 import com.facebook.presto.spi.plan.TableScanNode;
 import com.facebook.presto.spi.statistics.TableStatistics;
 import com.facebook.presto.sql.planner.plan.InternalPlanVisitor;
-import com.google.common.collect.ImmutableList;
 
-import java.util.Iterator;
 import java.util.List;
 
 import static com.google.common.collect.ImmutableList.toImmutableList;
@@ -40,42 +38,43 @@ public class PrestoSparkSourceStatsCollector
         this.session = session;
     }
 
-    public double collectSourceStats(PlanNode root)
+    public SourceDataSize collectSourceStats(PlanNode root)
     {
         SourceTableStatsVisitor sourceTableStatsVisitor = new SourceTableStatsVisitor();
         root.accept(sourceTableStatsVisitor, null);
+        return new SourceDataSize(sourceTableStatsVisitor.knownSizeInBytes, sourceTableStatsVisitor.unknownSourceCount);
+    }
 
-        List<TableStatistics> sourceStatistics = sourceTableStatsVisitor.getTableStatistics();
+    /**
+     * Total size of the source tables with a known size, and the number of source tables without one.
+     */
+    public static class SourceDataSize
+    {
+        private final double knownSizeInBytes;
+        private final int unknownSourceCount;
 
-        if (sourceTableStatsVisitor.isSourceMissingData()) {
-            return -1.0;
+        private SourceDataSize(double knownSizeInBytes, int unknownSourceCount)
+        {
+            this.knownSizeInBytes = knownSizeInBytes;
+            this.unknownSourceCount = unknownSourceCount;
         }
 
-        Iterator<TableStatistics> tableStatisticsIterator = sourceStatistics.iterator();
-        double totalSourceDataSizeInBytes = 0.0;
-        while (tableStatisticsIterator.hasNext()) {
-            TableStatistics tableStatistics = tableStatisticsIterator.next();
-            totalSourceDataSizeInBytes = totalSourceDataSizeInBytes + tableStatistics.getTotalSize().getValue();
+        public double getKnownSizeInBytes()
+        {
+            return knownSizeInBytes;
         }
 
-        return totalSourceDataSizeInBytes;
+        public int getUnknownSourceCount()
+        {
+            return unknownSourceCount;
+        }
     }
 
     private class SourceTableStatsVisitor
             extends InternalPlanVisitor<Void, Void>
     {
-        private final ImmutableList.Builder<TableStatistics> tableStatisticsBuilder = ImmutableList.builder();
-        private boolean isSourceMissingData;
-
-        public List<TableStatistics> getTableStatistics()
-        {
-            return tableStatisticsBuilder.build();
-        }
-
-        public boolean isSourceMissingData()
-        {
-            return isSourceMissingData;
-        }
+        private double knownSizeInBytes;
+        private int unknownSourceCount;
 
         @Override
         public Void visitTableScan(TableScanNode node, Void context)
@@ -86,11 +85,11 @@ public class PrestoSparkSourceStatsCollector
             Constraint<ColumnHandle> constraint = new Constraint<>(node.getCurrentConstraint());
             TableStatistics statistics = metadata.getTableStatistics(session, tableHandle, desiredColumns, constraint);
 
-            if ((null == statistics) || (statistics == TableStatistics.empty())) {
-                isSourceMissingData = true;
+            if (statistics == null || statistics.getTotalSize().isUnknown()) {
+                unknownSourceCount++;
             }
             else {
-                tableStatisticsBuilder.add(statistics);
+                knownSizeInBytes += statistics.getTotalSize().getValue();
             }
 
             return null;

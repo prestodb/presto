@@ -17,6 +17,7 @@ import com.facebook.airlift.log.Logger;
 import com.facebook.airlift.units.DataSize;
 import com.facebook.presto.Session;
 import com.facebook.presto.SystemSessionProperties;
+import com.facebook.presto.spark.PrestoSparkSourceStatsCollector.SourceDataSize;
 import com.facebook.presto.spi.plan.PlanNode;
 import com.facebook.presto.spi.prestospark.PhysicalResourceSettings;
 
@@ -74,18 +75,17 @@ public class PrestoSparkPhysicalResourceCalculator
             return defaultResourceSettings;
         }
 
-        double inputDataInBytes = prestoSparkSourceStatsCollector.collectSourceStats(plan);
-        if (inputDataInBytes < 0) {
-            log.warn(String.format("Input data statistics missing, inputDataInBytes=%.2f skipping automatic resource tuning. Executing query %s with %s",
-                    inputDataInBytes, session.getQueryId(), defaultResourceSettings));
-            return defaultResourceSettings;
+        SourceDataSize sourceDataSize = prestoSparkSourceStatsCollector.collectSourceStats(plan);
+        boolean allSourceSizesKnown = sourceDataSize.getUnknownSourceCount() == 0;
+        if (!allSourceSizesKnown) {
+            log.warn(String.format("Input data size unknown for %s source tables of query %s, known inputDataInBytes=%.2f",
+                    sourceDataSize.getUnknownSourceCount(), session.getQueryId(), sourceDataSize.getKnownSizeInBytes()));
+            if (sourceDataSize.getKnownSizeInBytes() == 0) {
+                log.warn(String.format("Skipping automatic resource tuning. Executing query %s with %s", session.getQueryId(), defaultResourceSettings));
+                return defaultResourceSettings;
+            }
         }
-        else if (Double.isNaN(inputDataInBytes)) {
-            log.warn(String.format("Failed to retrieve correct size, inputDataInBytes=%.2f skipping automatic resource tuning. Executing query %s with %s",
-                    inputDataInBytes, session.getQueryId(), defaultResourceSettings));
-            return defaultResourceSettings;
-        }
-        DataSize inputSize = new DataSize(inputDataInBytes, BYTE);
+        DataSize inputSize = new DataSize(sourceDataSize.getKnownSizeInBytes(), BYTE);
 
         int hashPartitionCount = defaultHashPartitionCount;
         int maxExecutorCount = defaultMaxExecutorCount;
@@ -93,14 +93,22 @@ public class PrestoSparkPhysicalResourceCalculator
         boolean isMaxExecutorCountAutoTuned = false;
         // update hashPartitionCount only if resource allocation or hash partition allocation is enabled
         if (isSparkResourceAllocationStrategyEnabled(session) || isSparkHashPartitionCountAllocationStrategyEnabled(session)) {
-            hashPartitionCount = calculateHashPartitionCount(session, inputSize);
-            isHashPartitionCountAutoTuned = true;
+            int calculatedHashPartitionCount = calculateHashPartitionCount(session, inputSize);
+            // The known size is a lower bound when some sizes are unknown, so it can justify a higher value but not a lower one
+            if (allSourceSizesKnown || calculatedHashPartitionCount >= defaultHashPartitionCount) {
+                hashPartitionCount = calculatedHashPartitionCount;
+                isHashPartitionCountAutoTuned = true;
+            }
         }
 
         // update maxExecutorCount only if resource allocation or executor allocation is enabled
         if (isSparkResourceAllocationStrategyEnabled(session) || isSparkExecutorAllocationStrategyEnabled(session)) {
-            maxExecutorCount = calculateExecutorCount(session, inputSize);
-            isMaxExecutorCountAutoTuned = true;
+            int calculatedMaxExecutorCount = calculateExecutorCount(session, inputSize);
+            // A default of 0 means that no executor limit is set, so a partial size must not add one
+            if (allSourceSizesKnown || (defaultMaxExecutorCount > 0 && calculatedMaxExecutorCount >= defaultMaxExecutorCount)) {
+                maxExecutorCount = calculatedMaxExecutorCount;
+                isMaxExecutorCountAutoTuned = true;
+            }
         }
 
         PhysicalResourceSettings finalResourceSettings = new PhysicalResourceSettings(hashPartitionCount, maxExecutorCount, isHashPartitionCountAutoTuned, isMaxExecutorCountAutoTuned);
