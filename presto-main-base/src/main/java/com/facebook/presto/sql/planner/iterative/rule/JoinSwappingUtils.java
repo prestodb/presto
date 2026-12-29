@@ -41,6 +41,7 @@ import static com.facebook.presto.SystemSessionProperties.getJoinMaxBroadcastTab
 import static com.facebook.presto.SystemSessionProperties.getTaskConcurrency;
 import static com.facebook.presto.SystemSessionProperties.isJoinSpillingEnabled;
 import static com.facebook.presto.SystemSessionProperties.isSpillEnabled;
+import static com.facebook.presto.SystemSessionProperties.isUnnestSourceSizeForJoinFlipEnabled;
 import static com.facebook.presto.sql.planner.optimizations.StreamPreferredProperties.defaultParallelism;
 import static com.facebook.presto.sql.planner.optimizations.StreamPreferredProperties.exactlyPartitionedOn;
 import static com.facebook.presto.sql.planner.optimizations.StreamPreferredProperties.fixedParallelism;
@@ -190,6 +191,10 @@ public class JoinSwappingUtils
     {
         double aOutputSize = getFirstKnownOutputSizeInBytes(planNodeA, context);
         double bOutputSize = getFirstKnownOutputSizeInBytes(planNodeB, context);
+        if (isNaN(bOutputSize) && isUnnestSourceSizeForJoinFlipEnabled(context.getSession())) {
+            // B only has to be large enough, so an un-estimated Unnest can stand in with the size of its source
+            bOutputSize = getFirstKnownOutputSizeInBytes(planNodeB, context.getLookup(), context.getStatsProvider(), true);
+        }
         return aOutputSize * SIZE_DIFFERENCE_THRESHOLD < bOutputSize;
     }
 
@@ -208,6 +213,16 @@ public class JoinSwappingUtils
     @VisibleForTesting
     public static double getFirstKnownOutputSizeInBytes(PlanNode node, Lookup lookup, StatsProvider statsProvider)
     {
+        return getFirstKnownOutputSizeInBytes(node, lookup, statsProvider, false);
+    }
+
+    /**
+     * With unnestAsSourceSize, an un-estimated Unnest counts as the size of its source. That is a lower bound only when
+     * the Unnest does not drop rows, as with UNNEST(SEQUENCE(...)).
+     */
+    @VisibleForTesting
+    static double getFirstKnownOutputSizeInBytes(PlanNode node, Lookup lookup, StatsProvider statsProvider, boolean unnestAsSourceSize)
+    {
         return Stream.of(node)
                 .flatMap(planNode -> {
                     if (planNode instanceof GroupReference) {
@@ -221,6 +236,10 @@ public class JoinSwappingUtils
                         return outputSizeInBytes;
                     }
 
+                    if (unnestAsSourceSize && resolvedNode instanceof UnnestNode) {
+                        return getFirstKnownOutputSizeInBytes(((UnnestNode) resolvedNode).getSource(), lookup, statsProvider, true);
+                    }
+
                     if (EXPANDING_NODE_CLASSES.stream().anyMatch(clazz -> clazz.isInstance(resolvedNode))) {
                         return NaN;
                     }
@@ -232,7 +251,7 @@ public class JoinSwappingUtils
 
                     double sourcesOutputSizeInBytes = 0;
                     for (PlanNode sourceNode : sourceNodes) {
-                        double firstKnownOutputSizeInBytes = getFirstKnownOutputSizeInBytes(sourceNode, lookup, statsProvider);
+                        double firstKnownOutputSizeInBytes = getFirstKnownOutputSizeInBytes(sourceNode, lookup, statsProvider, unnestAsSourceSize);
                         if (isNaN(firstKnownOutputSizeInBytes)) {
                             return NaN;
                         }
