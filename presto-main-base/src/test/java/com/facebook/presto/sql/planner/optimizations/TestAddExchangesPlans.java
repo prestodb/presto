@@ -557,4 +557,47 @@ public class TestAddExchangesPlans
                         exchange(REMOTE_STREAMING, ExchangeNode.Type.GATHER,
                                 anyTree(tableScan("nation")))));
     }
+
+    @Test
+    public void testSingleConstantGroupingKeyUsesGatherExchange()
+    {
+        assertDistributedPlan(
+                "SELECT orderstatus, COUNT(*) FROM orders WHERE orderstatus = 'F' GROUP BY orderstatus",
+                anyTree(
+                        node(AggregationNode.class,
+                                exchange(LOCAL, ExchangeNode.Type.GATHER,
+                                        exchange(REMOTE_STREAMING, ExchangeNode.Type.GATHER,
+                                                node(AggregationNode.class,
+                                                        anyTree(tableScan("orders"))))))));
+
+        assertDistributedPlan(
+                "SELECT orderstatus, orderpriority, COUNT(*) FROM orders WHERE orderstatus = 'F' AND orderpriority = '1-URGENT' GROUP BY orderstatus, orderpriority",
+                anyTree(
+                        node(AggregationNode.class,
+                                exchange(LOCAL, ExchangeNode.Type.GATHER,
+                                        exchange(REMOTE_STREAMING, ExchangeNode.Type.GATHER,
+                                                node(AggregationNode.class,
+                                                        anyTree(tableScan("orders"))))))));
+
+        // Non-constant grouping key still uses REPARTITION
+        assertDistributedPlan(
+                "SELECT orderstatus, custkey, COUNT(*) FROM orders WHERE orderstatus = 'F' GROUP BY orderstatus, custkey",
+                anyTree(
+                        node(AggregationNode.class,
+                                anyTree(
+                                        exchange(REMOTE_STREAMING, REPARTITION,
+                                                anyTree(
+                                                        node(AggregationNode.class,
+                                                                tableScan("orders"))))))));
+
+        // Mixed empty and non-empty grouping sets must keep REPARTITION
+        assertDistributedPlan(
+                "SELECT orderstatus, COUNT(*) FROM orders WHERE orderstatus = 'F' GROUP BY GROUPING SETS ((orderstatus), ())",
+                anyTree(
+                        node(AggregationNode.class,
+                                exchange(LOCAL, REPARTITION,
+                                        exchange(REMOTE_STREAMING, REPARTITION,
+                                                node(AggregationNode.class,
+                                                        anyTree(tableScan("orders"))))))));
+    }
 }

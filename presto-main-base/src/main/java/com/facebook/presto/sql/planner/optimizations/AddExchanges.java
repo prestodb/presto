@@ -386,14 +386,23 @@ public class AddExchanges
             else if (hasMixedGroupingSets
                     || !isStreamPartitionedOn(child.getProperties(), partitioningRequirement) && !isNodePartitionedOn(child.getProperties(), partitioningRequirement)
                     && !isNodePartitionedOnAdditionalProperty(child.getProperties(), partitioningRequirement) && !isStreamPartitionedOnAdditionalProperty(child.getProperties(), partitioningRequirement)) {
-                child = withDerivedProperties(
-                        partitionedExchange(
-                                idAllocator.getNextId(),
-                                selectExchangeScopeForPartitionedRemoteExchange(child.getNode(), false),
-                                child.getNode(),
-                                createPartitioning(partitioningRequirement),
-                                node.getHashVariable()),
-                        child.getProperties());
+                if (!hasMixedGroupingSets
+                        && !node.getGroupingKeys().isEmpty()
+                        && child.getProperties().getConstants().keySet().containsAll(node.getGroupingKeys())) {
+                    child = withDerivedProperties(
+                            gatheringExchange(idAllocator.getNextId(), REMOTE_STREAMING, child.getNode()),
+                            child.getProperties());
+                }
+                else {
+                    child = withDerivedProperties(
+                            partitionedExchange(
+                                    idAllocator.getNextId(),
+                                    selectExchangeScopeForPartitionedRemoteExchange(child.getNode(), false),
+                                    child.getNode(),
+                                    createPartitioning(partitioningRequirement),
+                                    node.getHashVariable()),
+                            child.getProperties());
+                }
             }
             return rebaseAndDeriveProperties(node, child);
         }
