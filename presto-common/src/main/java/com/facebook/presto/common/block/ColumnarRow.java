@@ -13,9 +13,11 @@
  */
 package com.facebook.presto.common.block;
 
+import jakarta.annotation.Nullable;
 import org.openjdk.jol.info.ClassLayout;
 
 import static io.airlift.slice.SizeOf.sizeOf;
+import static java.lang.String.format;
 import static java.util.Objects.requireNonNull;
 
 public final class ColumnarRow
@@ -24,6 +26,9 @@ public final class ColumnarRow
 
     private final Block nullCheckBlock;
     private final Block[] fields;
+    @Nullable
+    private final int[] offsets;
+    private final boolean allNulls;
     private final long retainedSizeInBytes;
     private final long estimatedSerializedSizeInBytes;
 
@@ -52,7 +57,7 @@ public final class ColumnarRow
             fieldBlocks[i] = rowBlock.getRawFieldBlocks()[i].getRegion(firstRowPosition, totalRowCount);
         }
 
-        return new ColumnarRow(block, fieldBlocks, block.getRetainedSizeInBytes(), block.getSizeInBytes());
+        return new ColumnarRow(block, fieldBlocks, null, false, block.getRetainedSizeInBytes(), block.getSizeInBytes());
     }
 
     private static ColumnarRow toColumnarRow(DictionaryBlock dictionaryBlock)
@@ -71,13 +76,21 @@ public final class ColumnarRow
         // reindex the dictionary
         int positionCount = dictionaryBlock.getPositionCount();
         int[] dictionaryIds = new int[positionCount];
+        boolean mayHaveNull = dictionaryBlock.mayHaveNull();
+        int[] offsets = mayHaveNull ? new int[positionCount + 1] : null;
         int nonNullPositionCount = 0;
         for (int position = 0; position < positionCount; position++) {
+            if (offsets != null) {
+                offsets[position] = nonNullPositionCount;
+            }
             if (!dictionaryBlock.isNull(position)) {
                 int oldDictionaryId = dictionaryBlock.getId(position);
                 dictionaryIds[nonNullPositionCount] = newDictionaryIndex[oldDictionaryId];
                 nonNullPositionCount++;
             }
+        }
+        if (offsets != null) {
+            offsets[positionCount] = nonNullPositionCount;
         }
 
         ColumnarRow columnarRow = toColumnarRow(dictionary);
@@ -91,7 +104,9 @@ public final class ColumnarRow
         return new ColumnarRow(
                 dictionaryBlock,
                 fields,
-                INSTANCE_SIZE + dictionaryBlock.getRetainedSizeInBytes() + sizeOf(dictionaryIds),
+                offsets,
+                nonNullPositionCount == 0,
+                INSTANCE_SIZE + dictionaryBlock.getRetainedSizeInBytes() + sizeOf(dictionaryIds) + sizeOf(offsets),
                 // The estimated serialized size is the sum of the following:
                 // 1) the offsets size: Integer.BYTES * positionCount. Note that even though ColumnarRow doesn't have the offsets array, the serialized RowBlock still has it. Please see RowBlockEncodingBuffer.
                 // 2) nulls array size: Byte.BYTES * positionCount
@@ -105,12 +120,13 @@ public final class ColumnarRow
         Block rleValue = rleBlock.getValue();
         int positionCount = rleBlock.getPositionCount();
         ColumnarRow columnarRow = toColumnarRow(rleValue);
+        boolean isNullValue = rleValue.isNull(0);
 
         Block[] fields = new Block[columnarRow.getFieldCount()];
         long averageRowSize = 0;
         for (int i = 0; i < columnarRow.getFieldCount(); i++) {
             Block nullSuppressedField = columnarRow.getField(i);
-            if (rleValue.isNull(0)) {
+            if (isNullValue) {
                 // the rle value is a null row so, all null-suppressed fields should empty
                 if (nullSuppressedField.getPositionCount() != 0) {
                     throw new IllegalArgumentException("Invalid row block");
@@ -125,6 +141,8 @@ public final class ColumnarRow
         return new ColumnarRow(
                 rleBlock,
                 fields,
+                null,
+                isNullValue,
                 INSTANCE_SIZE + rleBlock.getRetainedSizeInBytes(),
                 // The estimated serialized size is the sum of the following:
                 // 1) the offsets size: Integer.BYTES * positionCount. Note that even though ColumnarRow doesn't have the offsets array, the serialized RowBlock still has it. Please see RowBlockEncodingBuffer.
@@ -134,10 +152,18 @@ public final class ColumnarRow
                 (Integer.BYTES + Byte.BYTES) * positionCount + averageRowSize * positionCount);
     }
 
-    private ColumnarRow(Block nullCheckBlock, Block[] fields, long retainedSizeInBytes, long estimatedSerializedSizeInBytes)
+    private ColumnarRow(
+            Block nullCheckBlock,
+            Block[] fields,
+            @Nullable int[] offsets,
+            boolean allNulls,
+            long retainedSizeInBytes,
+            long estimatedSerializedSizeInBytes)
     {
         this.nullCheckBlock = nullCheckBlock;
         this.fields = fields.clone();
+        this.offsets = offsets;
+        this.allNulls = allNulls;
         this.retainedSizeInBytes = retainedSizeInBytes;
         this.estimatedSerializedSizeInBytes = estimatedSerializedSizeInBytes;
     }
@@ -149,6 +175,12 @@ public final class ColumnarRow
 
     public int getNonNullPositionCount()
     {
+        if (offsets != null) {
+            return offsets[getPositionCount()];
+        }
+        if (allNulls) {
+            return 0;
+        }
         if (!nullCheckBlock.mayHaveNull()) {
             return getPositionCount();
         }
@@ -186,7 +218,16 @@ public final class ColumnarRow
 
     public int getOffset(int position)
     {
-        return ((AbstractRowBlock) nullCheckBlock).getFieldBlockOffset(position);
+        if (offsets != null) {
+            return offsets[position];
+        }
+        if (nullCheckBlock instanceof AbstractRowBlock) {
+            return ((AbstractRowBlock) nullCheckBlock).getFieldBlockOffset(position);
+        }
+        if (position < 0 || position > getPositionCount()) {
+            throw new IndexOutOfBoundsException(format("Invalid position %s in columnar row with %s positions", position, getPositionCount()));
+        }
+        return allNulls ? 0 : position;
     }
 
     public Block getNullCheckBlock()
