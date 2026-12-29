@@ -213,6 +213,9 @@ class MaterializedOutput : public velox::exec::Operator {
   // Operator state.
   bool finished_{false};
 
+  // True on the one driver that publishes the shared buffer's stats.
+  bool reportsBufferStats_{false};
+
   // Reusable per-batch buffers.
   velox::RowVectorPtr output_;
   std::vector<uint32_t> partitions_;
