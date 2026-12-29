@@ -82,6 +82,7 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Sets;
 import com.sun.management.OperatingSystemMXBean;
+import org.apache.spark.TaskContext;
 import org.apache.spark.broadcast.Broadcast;
 import org.apache.spark.util.CollectionAccumulator;
 import scala.Tuple2;
@@ -92,6 +93,7 @@ import javax.inject.Inject;
 
 import java.io.IOException;
 import java.lang.management.ManagementFactory;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -118,6 +120,7 @@ import static com.facebook.presto.sql.planner.optimizations.PlanNodeSearcher.sea
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Strings.isNullOrEmpty;
 import static com.google.common.collect.ImmutableSet.toImmutableSet;
+import static java.lang.Math.toIntExact;
 import static java.lang.String.format;
 import static java.util.Objects.requireNonNull;
 
@@ -155,6 +158,8 @@ public class PrestoSparkNativeTaskExecutorFactory
     // Stats page layout: filepath, maxserializedsize, numrows, descriptor.
     private static final int BROADCAST_FILE_PATH_CHANNEL = 0;
     private static final int BROADCAST_DESCRIPTOR_CHANNEL = 3;
+    private static final int MAX_TASK_ATTEMPTS_PER_STAGE_ATTEMPT = 1000;
+    private static final Optional<Method> STAGE_ATTEMPT_NUMBER_METHOD = findStageAttemptNumberMethod();
 
     private final SessionPropertyManager sessionPropertyManager;
     private final JsonCodec<PrestoSparkTaskDescriptor> taskDescriptorJsonCodec;
@@ -170,7 +175,7 @@ public class PrestoSparkNativeTaskExecutorFactory
     private final TempStorageManager tempStorageManager;
     private final String nativeTempStorage;
     private final boolean nativeTempStorageDeferred;
-    private NativeExecutionProcess nativeExecutionProcess;
+    private volatile NativeExecutionProcess latestNativeExecutionProcess;
 
     @VisibleForTesting
     static class CpuTracker
@@ -296,7 +301,7 @@ public class PrestoSparkNativeTaskExecutorFactory
                 extraAuthenticators.build());
         PlanFragment fragment = taskDescriptor.getFragment();
         StageId stageId = new StageId(session.getQueryId(), fragment.getId().getId());
-        TaskId taskId = new TaskId(new StageExecutionId(stageId, 0), partitionId, attemptNumber);
+        TaskId taskId = new TaskId(new StageExecutionId(stageId, 0), partitionId, toNativeAttemptNumber(attemptNumber, stageAttemptNumber()));
 
         // TODO: Remove this once we can display the plan on Spark UI.
         // Currently, `textPlanFragment` throws an exception if json-based UDFs are used in the query, which can only
@@ -315,7 +320,7 @@ public class PrestoSparkNativeTaskExecutorFactory
                 format("PrestoSparkNativeTaskInputs is required for native execution, but %s is provided", inputs.getClass().getName()));
 
         // 1. Start the native process if it hasn't already been started or dead
-        createAndStartNativeExecutionProcess(session, nativeTempStorageHandle);
+        NativeExecutionProcess nativeExecutionProcess = createAndStartNativeExecutionProcess(session, nativeTempStorageHandle);
 
         // 2. compute the task info to send to cpp process
         PrestoSparkNativeTaskInputs nativeInputs = (PrestoSparkNativeTaskInputs) inputs;
@@ -378,8 +383,9 @@ public class PrestoSparkNativeTaskExecutorFactory
     @Override
     public void close()
     {
-        if (nativeExecutionProcess != null) {
-            nativeExecutionProcess.close();
+        NativeExecutionProcess process = latestNativeExecutionProcess;
+        if (process != null) {
+            process.close();
         }
     }
 
@@ -458,7 +464,7 @@ public class PrestoSparkNativeTaskExecutorFactory
         return tempStorageManager.getTempStorage(nativeTempStorage).deserialize(serializedNativeTempStorageHandle);
     }
 
-    private void createAndStartNativeExecutionProcess(Session session,
+    private NativeExecutionProcess createAndStartNativeExecutionProcess(Session session,
             Optional<TempStorageHandle> nativeTempStorageHandle)
     {
         requireNonNull(nativeExecutionProcessFactory, "Trying to instantiate native process but factory is null");
@@ -466,13 +472,49 @@ public class PrestoSparkNativeTaskExecutorFactory
         try {
             // create the CPP sidecar process if it doesn't exist.
             // We create this when the first task is scheduled
-            nativeExecutionProcess = nativeExecutionProcessFactory.getNativeExecutionProcess(
+            NativeExecutionProcess process = nativeExecutionProcessFactory.getNativeExecutionProcess(
                     session, nativeTempStorageHandle);
-            nativeExecutionProcess.start();
+            latestNativeExecutionProcess = process;
+            process.start();
+            return process;
         }
         catch (ExecutionException | InterruptedException | IOException e) {
             throw new RuntimeException(e);
         }
+    }
+
+    // TaskContext.stageAttemptNumber() exists from Spark 2.3; the spark2 profile compiles against Spark 2.0.
+    private static Optional<Method> findStageAttemptNumberMethod()
+    {
+        try {
+            return Optional.of(TaskContext.class.getMethod("stageAttemptNumber"));
+        }
+        catch (NoSuchMethodException e) {
+            return Optional.empty();
+        }
+    }
+
+    private static int stageAttemptNumber()
+    {
+        TaskContext taskContext = TaskContext.get();
+        if (taskContext == null || !STAGE_ATTEMPT_NUMBER_METHOD.isPresent()) {
+            return 0;
+        }
+        try {
+            return (int) STAGE_ATTEMPT_NUMBER_METHOD.get().invoke(taskContext);
+        }
+        catch (ReflectiveOperationException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    // Spark restarts attempt numbers in every stage attempt, so a task still running from a failed
+    // stage attempt can have the same Presto task id as its retry. Tasks that run concurrently on one
+    // executor share its native process, which keys tasks by that id.
+    @VisibleForTesting
+    static int toNativeAttemptNumber(int attemptNumber, int stageAttemptNumber)
+    {
+        return toIntExact((long) stageAttemptNumber * MAX_TASK_ATTEMPTS_PER_STAGE_ATTEMPT + attemptNumber);
     }
 
     private List<TaskSource> getTaskSources(

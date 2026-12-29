@@ -26,6 +26,7 @@ import com.google.inject.Provides;
 import com.google.inject.Scopes;
 import com.google.inject.Singleton;
 import com.google.inject.TypeLiteral;
+import okhttp3.Dispatcher;
 import okhttp3.OkHttpClient;
 
 import java.util.concurrent.TimeUnit;
@@ -80,8 +81,13 @@ public class NativeExecutionModule
 
     private static OkHttpClient createOkHttpClient()
     {
+        // Every request goes to the one local native process, so the default limit of 5 requests per host
+        // would cap the whole executor. Each running native task keeps a result and a task info request open.
+        Dispatcher dispatcher = new Dispatcher();
+        dispatcher.setMaxRequestsPerHost(dispatcher.getMaxRequests());
         // TODO: Make these configurable
         return new OkHttpClient.Builder()
+                .dispatcher(dispatcher)
                 .connectTimeout(60, TimeUnit.SECONDS)
                 .readTimeout(60, TimeUnit.SECONDS)
                 .writeTimeout(60, TimeUnit.SECONDS)
