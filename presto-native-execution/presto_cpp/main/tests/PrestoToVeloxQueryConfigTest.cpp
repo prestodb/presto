@@ -679,6 +679,57 @@ TEST_F(PrestoToVeloxQueryConfigTest, connectorConfigConversion) {
   EXPECT_FALSE(credentialKeys.isConnectorCredential("iceberg", "user"));
 }
 
+TEST_F(PrestoToVeloxQueryConfigTest, sortedPartitionedWriteClustersHiveSink) {
+  for (const std::string_view property :
+       {"local_sort_partitioned_write", "local_hash_sort_partitioned_write"}) {
+    TaskUpdateRequest request = createBasicTaskUpdateRequest();
+    request.session.catalogProperties.insert_or_assign(
+        "prism_batch",
+        std::map<std::string, std::string>{
+            {"collect_column_statistics_on_write", "false"}});
+    request.session.systemProperties.insert_or_assign(
+        std::string(property), "true");
+    TaskConfigs configs = toTaskConfigs(request);
+    const std::shared_ptr<facebook::velox::config::ConfigBase>& hiveConfig =
+        configs.connectorConfigs.at("prism_batch");
+    ASSERT_NE(hiveConfig, nullptr);
+    EXPECT_EQ("true", hiveConfig->get<std::string>("clustered_partition_write"))
+        << property;
+  }
+
+  {
+    TaskUpdateRequest request = createBasicTaskUpdateRequest();
+    request.session.catalogProperties.insert_or_assign(
+        "prism_batch",
+        std::map<std::string, std::string>{
+            {"collect_column_statistics_on_write", "false"}});
+    request.session.systemProperties.insert_or_assign(
+        "local_sort_partitioned_write", "false");
+    TaskConfigs configs = toTaskConfigs(request);
+    const std::shared_ptr<facebook::velox::config::ConfigBase>& hiveConfig =
+        configs.connectorConfigs.at("prism_batch");
+    ASSERT_NE(hiveConfig, nullptr);
+    EXPECT_FALSE(
+        hiveConfig->get<std::string>("clustered_partition_write").has_value());
+  }
+
+  {
+    TaskUpdateRequest request = createBasicTaskUpdateRequest();
+    request.session.catalogProperties.insert_or_assign(
+        "prism_batch",
+        std::map<std::string, std::string>{
+            {"clustered_partition_write", "false"}});
+    request.session.systemProperties.insert_or_assign(
+        "local_sort_partitioned_write", "true");
+    TaskConfigs configs = toTaskConfigs(request);
+    const std::shared_ptr<facebook::velox::config::ConfigBase>& hiveConfig =
+        configs.connectorConfigs.at("prism_batch");
+    ASSERT_NE(hiveConfig, nullptr);
+    EXPECT_EQ(
+        "false", hiveConfig->get<std::string>("clustered_partition_write"));
+  }
+}
+
 TEST_F(PrestoToVeloxQueryConfigTest, specialHardCodedPrestoConfigurations) {
   auto session = createBasicSession();
 
