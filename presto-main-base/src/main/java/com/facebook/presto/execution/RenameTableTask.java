@@ -75,6 +75,10 @@ public class RenameTableTask
             throw new SemanticException(NOT_SUPPORTED, statement, "Table rename across catalogs is not supported");
         }
         accessControl.checkCanRenameTable(session.getRequiredTransactionId(), session.getIdentity(), session.getAccessControlContext(), tableName, target);
+        if (!tableName.getSchemaName().equals(target.getSchemaName())) {
+            // The table is new in the target schema, so this needs the same permission as CREATE TABLE
+            accessControl.checkCanCreateTable(session.getRequiredTransactionId(), session.getIdentity(), session.getAccessControlContext(), target);
+        }
 
         metadata.renameTable(session, tableHandle.get(), target);
 
