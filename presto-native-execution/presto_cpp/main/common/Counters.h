@@ -162,6 +162,11 @@ constexpr std::string_view kCounterTaskPlannedTimeMs{
 /// overloaded.
 constexpr std::string_view kCounterOverloadedDurationSec{
     "presto_cpp.overloaded_duration_sec"};
+/// Export 100 if the worker is in a state other than ACTIVE that was set
+/// through the setState server operation, e.g. by an operator, 0 otherwise.
+/// Such a state lasts until it is changed or the process restarts.
+constexpr std::string_view kCounterDetachedByOperator{
+    "presto_cpp.detached_by_operator"};
 
 /// Number of total OutputBuffer managed by all
 /// OutputBufferManager

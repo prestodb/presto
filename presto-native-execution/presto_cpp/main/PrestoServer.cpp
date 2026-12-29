@@ -1366,24 +1366,50 @@ size_t PrestoServer::numDriverThreads() const {
 
 void PrestoServer::detachWorker() {
   auto readLockedShuttingDown = shuttingDown_.rlock();
+  auto writeLockedWorkerDetached = workerDetached_.wlock();
   if (!*readLockedShuttingDown && nodeState() == NodeState::kActive) {
     // Benefit of shutting down is that the queries that aren't stuck yet will
     // be finished.  While stopping announcement would kill them.
     LOG(WARNING) << "Changing node status to SHUTTING_DOWN.";
-    setNodeState(NodeState::kShuttingDown);
+    setNodeStateLocked(
+        NodeState::kShuttingDown,
+        /*detachedByWorker=*/true,
+        *writeLockedWorkerDetached);
   }
 }
 
 void PrestoServer::maybeAttachWorker() {
   auto readLockedShuttingDown = shuttingDown_.rlock();
-  if (!*readLockedShuttingDown && nodeState() == NodeState::kShuttingDown) {
+  auto writeLockedWorkerDetached = workerDetached_.wlock();
+  if (!*readLockedShuttingDown && *writeLockedWorkerDetached &&
+      nodeState() == NodeState::kShuttingDown) {
     LOG(WARNING) << "Changing node status to ACTIVE.";
-    setNodeState(NodeState::kActive);
+    setNodeStateLocked(
+        NodeState::kActive,
+        /*detachedByWorker=*/false,
+        *writeLockedWorkerDetached);
   }
 }
 
+bool PrestoServer::isDetachedByOperator() const {
+  auto readLockedShuttingDown = shuttingDown_.rlock();
+  auto readLockedWorkerDetached = workerDetached_.rlock();
+  return !*readLockedShuttingDown && !*readLockedWorkerDetached &&
+      nodeState() != NodeState::kActive;
+}
+
 void PrestoServer::setNodeState(NodeState nodeState) {
+  auto writeLockedWorkerDetached = workerDetached_.wlock();
+  setNodeStateLocked(
+      nodeState, /*detachedByWorker=*/false, *writeLockedWorkerDetached);
+}
+
+void PrestoServer::setNodeStateLocked(
+    NodeState nodeState,
+    bool detachedByWorker,
+    bool& lockedWorkerDetached) {
   nodeState_ = nodeState;
+  lockedWorkerDetached = detachedByWorker;
   updateAnnouncerDetails();
 }
 

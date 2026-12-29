@@ -505,6 +505,9 @@ void PeriodicTaskManager::addHttpClientStatsTask() {
 void PeriodicTaskManager::addWatchdogTask() {
   addTask(
       [this] {
+        RECORD_METRIC_VALUE(
+            kCounterDetachedByOperator,
+            server_ && server_->isDetachedByOperator() ? 100 : 0);
         std::vector<std::string> deadlockTasks;
         std::vector<velox::exec::Task::OpCallInfo> stuckOpCalls;
         if (!taskManager_->getStuckOpCalls(deadlockTasks, stuckOpCalls)) {
@@ -580,8 +583,7 @@ void PeriodicTaskManager::detachWorker(const char* reason) {
 }
 
 void PeriodicTaskManager::maybeAttachWorker() {
-  if (server_ && !server_->isShuttingDown() &&
-      server_->nodeState() == NodeState::kShuttingDown) {
+  if (server_ && !server_->isShuttingDown() && server_->isWorkerDetached()) {
     LOG(WARNING) << "Will attach worker due to the absence of stuck operators";
     server_->maybeAttachWorker();
   }

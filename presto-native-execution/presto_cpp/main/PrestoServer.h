@@ -106,13 +106,27 @@ class PrestoServer {
 
   /// Set worker into the SHUTTING_DOWN state even if we aren't shutting down.
   /// This will prevent coordinator from sending new tasks to this worker.
+  /// Called by the watchdog in PeriodicTaskManager when it finds stuck
+  /// operators or the worker has been overloaded for too long.
   void detachWorker();
 
-  /// Set worker into the ACTIVE state if we aren't shutting down.
-  /// This will enable coordinator to send new tasks to this worker.
+  /// Set worker back into the ACTIVE state if detachWorker() put it into the
+  /// SHUTTING_DOWN state and we aren't shutting down. Called by the watchdog
+  /// every 60 seconds when it finds no reason to detach the worker.
   void maybeAttachWorker();
 
-  /// Changes this node's state.
+  /// Returns true if the current SHUTTING_DOWN state was set by detachWorker().
+  bool isWorkerDetached() const {
+    return *workerDetached_.rlock();
+  }
+
+  /// Returns true if the node is in a state other than ACTIVE that was set
+  /// through setNodeState() and is not shutting down.
+  bool isDetachedByOperator() const;
+
+  /// Changes this node's state, e.g. through the setState server operation.
+  /// The watchdog does not revert a state set here: it lasts until the next
+  /// setNodeState() call or a process restart.
   void setNodeState(NodeState nodeState);
 
   /// Enable/disable announcer (process notifying coordinator about this
@@ -205,6 +219,13 @@ class PrestoServer {
   void registerStatsCounters();
 
   void updateAnnouncerDetails();
+
+  // Sets the node state and records whether detachWorker() set it.
+  // 'lockedWorkerDetached' is the value of the write-locked 'workerDetached_'.
+  void setNodeStateLocked(
+      NodeState nodeState,
+      bool detachedByWorker,
+      bool& lockedWorkerDetached);
 
   void addServerPeriodicTasks();
 
@@ -337,6 +358,10 @@ class PrestoServer {
   std::unique_ptr<TaskResource> taskResource_;
   std::atomic<NodeState> nodeState_{NodeState::kActive};
   folly::Synchronized<bool> shuttingDown_{false};
+  // True while the SHUTTING_DOWN state was set by detachWorker(), so that
+  // maybeAttachWorker() reverts only that state. Its lock also serializes node
+  // state changes.
+  folly::Synchronized<bool> workerDetached_{false};
   std::chrono::steady_clock::time_point start_;
   std::unique_ptr<PeriodicTaskManager> periodicTaskManager_;
   std::unique_ptr<PrestoServerOperations> prestoServerOperations_;
