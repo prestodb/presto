@@ -32,7 +32,7 @@ Release Quality Model
 **Community Testing**
    * Organizations test RCs in their environments
    * Weekly edge releases from master for early testing
-   * Join #releases in `Presto Slack <https://communityinviter.com/apps/prestodb/prestodb>`_ to participate
+   * Join #releases in `Presto Slack <https://join.slack.com/t/prestodb/shared_invite/zt-44szna2qf-stIKZeIQVkM7a_XjsDZOeA>`_ to participate
 
 **Automated Testing**
    * Unit tests on all commits and RCs
@@ -255,7 +255,7 @@ How to Revert
 Release Communication
 =====================
 
-* `Presto Slack <https://communityinviter.com/apps/prestodb/prestodb>`_ #releases channel
+* `Presto Slack <https://join.slack.com/t/prestodb/shared_invite/zt-44szna2qf-stIKZeIQVkM7a_XjsDZOeA>`_ #releases channel
 * `GitHub Releases <https://github.com/prestodb/presto/releases>`_
 * `Mailing List <https://lists.prestodb.io/g/presto-dev>`_
 * `Release notes in docs <https://prestodb.io/docs/current/release.html>`_
@@ -273,7 +273,7 @@ Best Practices for Developers
 Getting Involved
 ================
 
-* Join #releases in `Presto Slack <https://communityinviter.com/apps/prestodb/prestodb>`_
+* Join #releases in `Presto Slack <https://join.slack.com/t/prestodb/shared_invite/zt-44szna2qf-stIKZeIQVkM7a_XjsDZOeA>`_
 * Test release candidates
 * Volunteer as a `release shepherd <https://github.com/prestodb/presto/wiki/Release-Shepherding>`_  (committers only)
 * Contribute tests

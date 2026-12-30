@@ -10,8 +10,8 @@ Thanks for your interest in Presto. Our goal is to build a fast, scalable, and r
 | Report Bug       | To report a bug, visit Presto's [open issues](https://github.com/prestodb/presto/issues).                                                                                                                                                                                                                                                      |
 | Contributions    | Please read the [contributions](#contributions) section to learn about how you can contribute to Presto, including the submission process, minimum expectations, and guidelines for designing your code.  Ready to open a pull request? Be sure to review the [Pull Request guidelines](#pullrequests).                                        |
 | Contributor License Agreement ("CLA") | First-time contributors must sign a CLA. For more information see [Contributor License Agreement ("CLA")](#cla).                                                                                                                                                                                                                               |
-| Supporting Users | Reply to questions on the [Slack channel](https://join.slack.com/t/prestodb/shared_invite/enQtNTQ3NjU2MTYyNDA2LTYyOTg3MzUyMWE1YTI3Njc5YjgxZjNiYTgxODAzYjI5YWMwYWE0MTZjYWFhNGMwNjczYjI3N2JhM2ExMGJlMWM), check Presto's [open issues](https://github.com/prestodb/presto/issues) for user questions, or help with [code reviews](#codereviews). 
-| Need help?       | For community support, [ask for help in Slack](https://join.slack.com/t/prestodb/shared_invite/enQtNTQ3NjU2MTYyNDA2LTYyOTg3MzUyMWE1YTI3Njc5YjgxZjNiYTgxODAzYjI5YWMwYWE0MTZjYWFhNGMwNjczYjI3N2JhM2ExMGJlMWM).                                                                                                                                   |
+| Supporting Users | Reply to questions on the [Slack channel](https://join.slack.com/t/prestodb/shared_invite/zt-44szna2qf-stIKZeIQVkM7a_XjsDZOeA), check Presto's [open issues](https://github.com/prestodb/presto/issues) for user questions, or help with [code reviews](#codereviews).
+| Need help?       | For community support, [ask for help in Slack](https://join.slack.com/t/prestodb/shared_invite/zt-44szna2qf-stIKZeIQVkM7a_XjsDZOeA).                                                                                                                                   |
 
 ## <a id="requirements">Requirements</a>
 
@@ -32,7 +32,7 @@ See [PrestoDB: Mission and Architecture](https://github.com/prestodb/presto/blob
 ## Getting Started
 
 Read Presto's [open issues](https://github.com/prestodb/presto/issues). Tag issues that would make a good first pull request for new contributors with a [good first issue](https://github.com/prestodb/presto/labels/good%20first%20issue) tag. An easy way to start helping the project is to [open an issue](https://github.com/prestodb/presto/issues/new/choose). Issues can include bugs, new features, or outdated documentation. 
-For community support, [ask for help in Slack](https://join.slack.com/t/prestodb/shared_invite/enQtNTQ3NjU2MTYyNDA2LTYyOTg3MzUyMWE1YTI3Njc5YjgxZjNiYTgxODAzYjI5YWMwYWE0MTZjYWFhNGMwNjczYjI3N2JhM2ExMGJlMWM).
+For community support, [ask for help in Slack](https://join.slack.com/t/prestodb/shared_invite/zt-44szna2qf-stIKZeIQVkM7a_XjsDZOeA).
 
 ## <a id=contributions>Contributions</a>
 
@@ -56,7 +56,7 @@ To commit code, you should:
 * Work through the [Getting Started](https://prestodb.io/getting-started/) materials
 * [Read and agree to the Code of Conduct](https://github.com/prestodb/tsc/blob/master/CODE_OF_CONDUCT.md)
 * [Sign the Presto CLA](https://github.com/prestodb/presto/blob/master/CONTRIBUTING.md#contributor-license-agreement-cla)
-* [Join the Presto Slack](https://communityinviter.com/apps/prestodb/prestodb)
+* [Join the Presto Slack](https://join.slack.com/t/prestodb/shared_invite/zt-44szna2qf-stIKZeIQVkM7a_XjsDZOeA)
 * [File an issue](https://github.com/prestodb/presto/issues/new/choose)
 * Self-verify new code matches [codestyle](#code-style) for Presto
 * Follow the [commit standards](#commit-standards)
@@ -520,7 +520,7 @@ We use the [Fork and Pull model](https://docs.github.com/en/pull-requests/collab
   branch before submitting your pull request
 - If it doesn't merge cleanly with
   master you may be asked to rebase your changes.
-- If your pull request does not have a reviewer assigned to it after 4 days, [ask for a review in the #dev channel in Slack](https://join.slack.com/t/prestodb/shared_invite/enQtNTQ3NjU2MTYyNDA2LTYyOTg3MzUyMWE1YTI3Njc5YjgxZjNiYTgxODAzYjI5YWMwYWE0MTZjYWFhNGMwNjczYjI3N2JhM2ExMGJlMWM).
+- If your pull request does not have a reviewer assigned to it after 4 days, [ask for a review in the #dev channel in Slack](https://join.slack.com/t/prestodb/shared_invite/zt-44szna2qf-stIKZeIQVkM7a_XjsDZOeA).
 
 - Tests are expected for all bug fixes and new features.
 
