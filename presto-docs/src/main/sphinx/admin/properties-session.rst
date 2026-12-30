@@ -1437,6 +1437,9 @@ The feature activates when:
 When partition-aware execution is not applicable (for example: non-partitioned tables, no partition
 columns in join conditions), the query falls back to standard grouped execution automatically.
 
+When the query writes to a bucketed table, lifespans are split only by columns that the target table is
+also partitioned by, so that two lifespans never write the same bucket of the same partition.
+
 The corresponding configuration property is :ref:`admin/properties:\`\`partition-aware-grouped-execution-enabled\`\``.
 
 ``grouped_execution_when_capable``

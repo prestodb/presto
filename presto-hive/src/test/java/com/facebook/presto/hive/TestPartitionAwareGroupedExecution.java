@@ -827,4 +827,84 @@ public class TestPartitionAwareGroupedExecution
 
         assertQueryWithSameQueryRunner(partitionAwareSession(), query, standardGroupedSession());
     }
+
+    @Test
+    public void testBucketedInsertWithoutLifespanPartitionColumn()
+    {
+        // The target is not partitioned by ds, so lifespans split by ds would write the same bucket file
+        assertUpdate(
+                "CREATE TABLE test_pa_target (\n" +
+                        "  col BIGINT,\n" +
+                        "  ds VARCHAR,\n" +
+                        "  total DOUBLE,\n" +
+                        "  part BIGINT\n" +
+                        ")\n" +
+                        "WITH (\n" +
+                        "  partitioned_by = ARRAY['part'],\n" +
+                        "  bucketed_by = ARRAY['col'],\n" +
+                        "  bucket_count = 8\n" +
+                        ")");
+        try {
+            assertUpdate(
+                    partitionAwareSession(),
+                    "INSERT INTO test_pa_target " +
+                            "SELECT t1.col, t1.ds, sum(t2.val4), BIGINT '1' " +
+                            "FROM test_pa_t1 t1 " +
+                            "JOIN test_pa_t2 t2 ON t1.col = t2.col AND t1.ds = t2.ds " +
+                            "GROUP BY t1.col, t1.ds",
+                    300);
+            assertQuery("SELECT ds, count(*) FROM test_pa_target GROUP BY ds", "VALUES ('2024-01-01', 100), ('2024-01-02', 100), ('2024-01-03', 100)");
+        }
+        finally {
+            assertUpdate("DROP TABLE test_pa_target");
+        }
+    }
+
+    @Test
+    public void testBucketedInsertWithLifespanPartitionColumn()
+    {
+        assertUpdate(
+                "CREATE TABLE test_pa_target_by_ds (\n" +
+                        "  col BIGINT,\n" +
+                        "  total DOUBLE,\n" +
+                        "  target_ds VARCHAR\n" +
+                        ")\n" +
+                        "WITH (\n" +
+                        "  partitioned_by = ARRAY['target_ds'],\n" +
+                        "  bucketed_by = ARRAY['col'],\n" +
+                        "  bucket_count = 8\n" +
+                        ")");
+        try {
+            @Language("SQL") String insert =
+                    "INSERT INTO test_pa_target_by_ds " +
+                            "SELECT t1.col, sum(t2.val4), t1.ds " +
+                            "FROM test_pa_t1 t1 " +
+                            "JOIN test_pa_t2 t2 ON t1.col = t2.col AND t1.ds = t2.ds " +
+                            "GROUP BY t1.col, t1.ds";
+            assertPartitionAwareUsed(partitionAwareSession(), insert);
+            assertQuery("SELECT target_ds, count(*) FROM test_pa_target_by_ds GROUP BY target_ds", "VALUES ('2024-01-01', 100), ('2024-01-02', 100), ('2024-01-03', 100)");
+        }
+        finally {
+            assertUpdate("DROP TABLE test_pa_target_by_ds");
+        }
+    }
+
+    @Test
+    public void testBucketedCreateTableAsSelect()
+    {
+        try {
+            assertUpdate(
+                    partitionAwareSession(),
+                    "CREATE TABLE test_pa_ctas WITH (bucketed_by = ARRAY['col'], bucket_count = 8) AS " +
+                            "SELECT t1.col, t1.ds, sum(t2.val4) AS total " +
+                            "FROM test_pa_t1 t1 " +
+                            "JOIN test_pa_t2 t2 ON t1.col = t2.col AND t1.ds = t2.ds " +
+                            "GROUP BY t1.col, t1.ds",
+                    300);
+            assertQuery("SELECT ds, count(*) FROM test_pa_ctas GROUP BY ds", "VALUES ('2024-01-01', 100), ('2024-01-02', 100), ('2024-01-03', 100)");
+        }
+        finally {
+            assertUpdate("DROP TABLE IF EXISTS test_pa_ctas");
+        }
+    }
 }

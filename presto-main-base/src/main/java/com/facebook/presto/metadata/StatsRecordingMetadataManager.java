@@ -1532,6 +1532,18 @@ public class StatsRecordingMetadataManager
     }
 
     @Override
+    public List<ColumnHandle> getPartitionColumns(Session session, TableHandle tableHandle)
+    {
+        long startTime = System.nanoTime();
+        try {
+            return delegate.getPartitionColumns(session, tableHandle);
+        }
+        finally {
+            stats.recordGetPartitionColumnsCall(System.nanoTime() - startTime);
+        }
+    }
+
+    @Override
     public ColumnMetadata getColumnMetadata(Session session, TableHandle tableHandle, ColumnHandle columnHandle)
     {
         long startTime = System.nanoTime();

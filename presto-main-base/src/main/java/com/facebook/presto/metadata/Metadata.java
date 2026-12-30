@@ -178,6 +178,12 @@ public interface Metadata
     Map<String, ColumnHandle> getColumnHandles(Session session, TableHandle tableHandle);
 
     /**
+     * Gets the columns that the specified table is partitioned by. Returns an empty list if the connector does not
+     * guarantee that rows which differ in these columns are written to different files.
+     */
+    List<ColumnHandle> getPartitionColumns(Session session, TableHandle tableHandle);
+
+    /**
      * Gets the metadata for the specified table column.
      *
      * @throws RuntimeException if table or column handles are no longer valid
