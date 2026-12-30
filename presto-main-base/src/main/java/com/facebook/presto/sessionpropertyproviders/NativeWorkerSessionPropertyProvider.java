@@ -107,6 +107,7 @@ public class NativeWorkerSessionPropertyProvider
     public static final String NATIVE_INDEX_LOOKUP_JOIN_MAX_PREFETCH_BATCHES = "native_index_lookup_join_max_prefetch_batches";
     public static final String NATIVE_INDEX_LOOKUP_JOIN_SPLIT_OUTPUT = "native_index_lookup_join_split_output";
     public static final String NATIVE_UNNEST_SPLIT_OUTPUT = "native_unnest_split_output";
+    public static final String NATIVE_PARDO_ENABLED = "native_pardo_enabled";
     public static final String NATIVE_USE_VELOX_GEOSPATIAL_JOIN = "native_use_velox_geospatial_join";
     public static final String NATIVE_AGGREGATION_COMPACTION_BYTES_THRESHOLD = "native_aggregation_compaction_bytes_threshold";
     public static final String NATIVE_AGGREGATION_COMPACTION_UNUSED_MEMORY_RATIO = "native_aggregation_compaction_unused_memory_ratio";
@@ -580,6 +581,14 @@ public class NativeWorkerSessionPropertyProvider
                                 "batch based on the output batch size control. Otherwise, it produces a single " +
                                 "output for each input batch.",
                         true,
+                        !nativeExecution),
+                booleanProperty(
+                        NATIVE_PARDO_ENABLED,
+                        "Native Execution only. Runs CROSS JOIN UNNEST of a function registered " +
+                                "for ParDo on the ParDo operator, which emits bounded output batches " +
+                                "instead of building every unnested row of an input batch first. Other " +
+                                "UNNESTs are unchanged.",
+                        false,
                         !nativeExecution),
                 booleanProperty(
                         NATIVE_USE_VELOX_GEOSPATIAL_JOIN,

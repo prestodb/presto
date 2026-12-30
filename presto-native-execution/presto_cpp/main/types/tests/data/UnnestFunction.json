@@ -1,0 +1,94 @@
+{
+  "@type": ".UnnestNode",
+  "id": "2",
+  "source": {
+    "@type": ".ProjectNode",
+    "id": "1",
+    "source": {
+      "@type": ".ValuesNode",
+      "id": "0",
+      "outputVariables": [
+        {
+          "@type": "variable",
+          "name": "id",
+          "type": "bigint"
+        },
+        {
+          "@type": "variable",
+          "name": "count",
+          "type": "bigint"
+        },
+        {
+          "@type": "variable",
+          "name": "label",
+          "type": "varchar"
+        }
+      ],
+      "rows": []
+    },
+    "assignments": {
+      "assignments": {
+        "id<bigint>": {
+          "@type": "variable",
+          "name": "id",
+          "type": "bigint"
+        },
+        "rows<array(row(index bigint,label varchar))>": {
+          "@type": "call",
+          "displayName": "repeat_label",
+          "functionHandle": {
+            "@type": "$static",
+            "signature": {
+              "name": "presto.default.repeat_label",
+              "kind": "SCALAR",
+              "typeVariableConstraints": [],
+              "longVariableConstraints": [],
+              "returnType": "array(row(index bigint,label varchar))",
+              "argumentTypes": [
+                "bigint",
+                "varchar"
+              ],
+              "variableArity": false
+            },
+            "builtInFunctionKind": "ENGINE"
+          },
+          "returnType": "array(row(index bigint,label varchar))",
+          "arguments": [
+            {
+              "@type": "variable",
+              "name": "count",
+              "type": "bigint"
+            },
+            {
+              "@type": "variable",
+              "name": "label",
+              "type": "varchar"
+            }
+          ]
+        }
+      }
+    },
+    "locality": "LOCAL"
+  },
+  "replicateVariables": [
+    {
+      "@type": "variable",
+      "name": "id",
+      "type": "bigint"
+    }
+  ],
+  "unnestVariables": {
+    "rows<array(row(index bigint,label varchar))>": [
+      {
+        "@type": "variable",
+        "name": "index",
+        "type": "bigint"
+      },
+      {
+        "@type": "variable",
+        "name": "label_0",
+        "type": "varchar"
+      }
+    ]
+  }
+}

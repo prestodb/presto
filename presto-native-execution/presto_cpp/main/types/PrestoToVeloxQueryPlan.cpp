@@ -27,6 +27,7 @@
 #include "velox/connectors/hive/HiveConfig.h"
 #include "velox/core/QueryCtx.h"
 #include "velox/exec/HashPartitionFunction.h"
+#include "velox/exec/ParDoRewrite.h"
 #include "velox/exec/RoundRobinPartitionFunction.h"
 #include "velox/expression/Expr.h"
 #include "velox/vector/ComplexVector.h"
@@ -2231,8 +2232,7 @@ velox::core::PlanNodePtr VeloxQueryPlanConverterBase::toVeloxQueryPlan(
       "coordinator-side rewrite produced an UpdateNode in error.");
 }
 
-std::shared_ptr<const core::UnnestNode>
-VeloxQueryPlanConverterBase::toVeloxQueryPlan(
+core::PlanNodePtr VeloxQueryPlanConverterBase::toVeloxQueryPlan(
     const std::shared_ptr<const protocol::UnnestNode>& node,
     const std::shared_ptr<protocol::TableWriteInfo>& tableWriteInfo,
     const protocol::TaskId& taskId) {
@@ -2245,16 +2245,47 @@ VeloxQueryPlanConverterBase::toVeloxQueryPlan(
       unnestNames.emplace_back(output.name);
     }
   }
+  auto replicateFields = toVeloxExprs(node->replicateVariables);
+  auto source = toVeloxQueryPlan(node->source, tableWriteInfo, taskId);
+
+  const bool parDoEnabled = queryCtx_ != nullptr &&
+      queryCtx_->queryConfig().get<bool>(
+          SessionProperties::kParDoEnabledConfig, false);
+  if (parDoEnabled && unnestFields.size() == 1 &&
+      unnestFields[0]->type()->isArray() &&
+      node->ordinalityVariable == nullptr) {
+    // Presto plans one output per field of an unnested ROW, except legacy
+    // UNNEST, which keeps the ROW as one output of the element type.
+    const auto& outputs = node->unnestVariables.begin()->second;
+    const auto& elementType = unnestFields[0]->type()->childAt(0);
+    const bool splitRowFields = outputs.size() != 1 ||
+        !exprConverter_.toVeloxExpr(outputs[0])
+             ->type()
+             ->equivalent(*elementType);
+    std::vector<std::string> outputNames;
+    for (const auto& output : outputs) {
+      outputNames.push_back(output.name);
+    }
+    if (auto parDo = exec::rewriteUnnestToParDo(
+            node->id,
+            unnestFields[0],
+            outputNames,
+            splitRowFields,
+            replicateFields,
+            source)) {
+      return parDo;
+    }
+  }
 
   return std::make_shared<core::UnnestNode>(
       node->id,
-      toVeloxExprs(node->replicateVariables),
+      std::move(replicateFields),
       std::move(unnestFields),
       std::move(unnestNames),
       node->ordinalityVariable ? std::optional{node->ordinalityVariable->name}
                                : std::nullopt,
       std::nullopt,
-      toVeloxQueryPlan(node->source, tableWriteInfo, taskId));
+      std::move(source));
 }
 
 std::shared_ptr<const core::EnforceSingleRowNode>
