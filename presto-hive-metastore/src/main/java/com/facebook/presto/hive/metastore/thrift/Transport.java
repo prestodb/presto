@@ -38,6 +38,18 @@ public final class Transport
     public static TTransport create(
             HostAndPort address,
             Optional<SSLContext> sslContext,
+            Optional<HostAndPort> socksProxy,
+            int timeoutMillis,
+            HiveMetastoreAuthentication authentication,
+            Optional<String> tokenString)
+            throws TTransportException
+    {
+        return create(address, sslContext, true, socksProxy, timeoutMillis, authentication, tokenString);
+    }
+
+    public static TTransport create(
+            HostAndPort address,
+            Optional<SSLContext> sslContext,
             boolean verifyHostnames,
             Optional<HostAndPort> socksProxy,
             int timeoutMillis,

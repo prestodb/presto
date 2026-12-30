@@ -57,6 +57,9 @@ public final class S3HiveQueryRunner
                 thriftHiveMetastoreConfig.setTruststorePath(new File(additionalHiveClientProperties.get("hive.metastore.thrift.client.tls.truststore-path")));
                 thriftHiveMetastoreConfig.setTrustStorePassword(additionalHiveClientProperties.get("hive.metastore.thrift.client.tls.truststore-password"));
             }
+            if (additionalHiveClientProperties.get("hive.metastore.thrift.client.tls.verify-hostnames") != null) {
+                thriftHiveMetastoreConfig.setVerifyHostnames(Boolean.parseBoolean(additionalHiveClientProperties.get("hive.metastore.thrift.client.tls.verify-hostnames")));
+            }
         }
         return HiveQueryRunner.createQueryRunner(ImmutableList.of(), ImmutableList.of(), ImmutableMap.of(),
                 ImmutableMap.of(), "sql-standard",

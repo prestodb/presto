@@ -39,6 +39,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
+import java.security.cert.CertPathBuilderException;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
@@ -59,9 +60,8 @@ public class TestHiveMetastoreClientTls
     private static final String METASTORE = "metastore.example.net";
     private static final String STORE_PASSWORD = "password";
 
-    // The first bytes of a thrift message and of a TLS connection
+    // The first byte of a thrift message
     private static final int THRIFT_BINARY_PROTOCOL = 0x80;
-    private static final int TLS_HANDSHAKE = 0x16;
 
     private Path storeDirectory;
     private ServerSocket serverSocket;
@@ -149,13 +149,11 @@ public class TestHiveMetastoreClientTls
     public void testTlsWithoutKeyStoreAndTrustStore()
             throws Exception
     {
-        Future<Integer> firstByte = executor.submit(() -> {
-            try (Socket socket = serverSocket.accept()) {
-                return socket.getInputStream().read();
-            }
-        });
-        callMetastore(LOCALHOST, new ThriftHiveMetastoreConfig().setTlsEnabled(true), new MetastoreClientConfig());
-        assertEquals(firstByte.get(10, SECONDS).intValue(), TLS_HANDSHAKE);
+        // The connection is encrypted, and the default trust store of the JVM does not trust the certificate
+        startMetastore(LOCALHOST, false);
+        Exception exception = callMetastore(LOCALHOST, new ThriftHiveMetastoreConfig().setTlsEnabled(true), new MetastoreClientConfig());
+        Throwable cause = getRootCause(findHandshakeException(exception));
+        assertTrue(cause instanceof CertPathBuilderException, "Not refused by the trust store: " + cause);
     }
 
     /**
@@ -185,9 +183,12 @@ public class TestHiveMetastoreClientTls
         input.readFully(new byte[input.readUnsignedByte()]);
         socket.getOutputStream().write(new byte[] {5, 0});
 
-        // Version, command, reserved, address type 3, host name, port
-        input.readFully(new byte[4]);
-        input.readFully(new byte[input.readUnsignedByte() + 2]);
+        // Version, command, reserved, address type, address, port. The address is
+        // a host name (3) unless the client was able to resolve it to IPv4 (1) or IPv6 (4).
+        input.readFully(new byte[3]);
+        int addressType = input.readUnsignedByte();
+        int addressLength = addressType == 3 ? input.readUnsignedByte() : (addressType == 1 ? 4 : 16);
+        input.readFully(new byte[addressLength + 2]);
         socket.getOutputStream().write(new byte[] {5, 0, 0, 1, 0, 0, 0, 0, 0, 0});
     }
 
@@ -206,12 +207,18 @@ public class TestHiveMetastoreClientTls
 
     private static void assertHostNameRefused(Exception exception, String host)
     {
+        Throwable cause = getRootCause(findHandshakeException(exception));
+        assertTrue(cause.getMessage().contains(host), cause.getMessage());
+    }
+
+    private static Throwable findHandshakeException(Exception exception)
+    {
         Throwable cause = exception;
         while (cause != null && !(cause instanceof SSLHandshakeException)) {
             cause = cause.getCause();
         }
         assertTrue(cause != null, "Not refused in the TLS handshake: " + exception);
-        assertTrue(getRootCause(cause).getMessage().contains(host), getRootCause(cause).getMessage());
+        return cause;
     }
 
     private ThriftHiveMetastoreConfig tlsConfig(String trustedCertificate)
