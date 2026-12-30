@@ -172,7 +172,7 @@ Please refer to the [contribution guidelines](https://github.com/prestodb/presto
 
 ## Questions?
 
-[Please join our Slack channel and ask in `#dev`](https://communityinviter.com/apps/prestodb/prestodb).
+[Please join our Slack channel and ask in `#dev`](https://join.slack.com/t/prestodb/shared_invite/zt-44szna2qf-stIKZeIQVkM7a_XjsDZOeA).
 
 ## License
 

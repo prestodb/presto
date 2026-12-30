@@ -121,7 +121,7 @@ Getting Support
 
 **Community Channels**
 
-* `Presto Slack <https://communityinviter.com/apps/prestodb/prestodb>`_ - Real-time community discussion
+* `Presto Slack <https://join.slack.com/t/prestodb/shared_invite/zt-44szna2qf-stIKZeIQVkM7a_XjsDZOeA>`_ - Real-time community discussion
 * `GitHub Issues <https://github.com/prestodb/presto/issues>`_ - Bug reports and feature requests
 * `Mailing List <https://lists.prestodb.io/g/presto-dev>`_ - Development discussions
 
@@ -174,7 +174,7 @@ Ways to contribute:
 
 **Share Knowledge**
    * Document upgrade experiences
-   * Answer questions in `Presto Slack <https://communityinviter.com/apps/prestodb/prestodb>`_
+   * Answer questions in `Presto Slack <https://join.slack.com/t/prestodb/shared_invite/zt-44szna2qf-stIKZeIQVkM7a_XjsDZOeA>`_
    * Write blog posts about solutions
    * Contribute to `documentation <https://github.com/prestodb/presto/tree/master/presto-docs>`_
 
