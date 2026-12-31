@@ -245,7 +245,7 @@ Property Name                                            Description            
 ``hive.read-null-for-out-of-bounds-timestamp``           Read an ORC or DWRF timestamp that falls outside the         ``false``
                                                          supported range as ``NULL`` instead of failing the query.
                                                          Also toggleable through the
-``read_null_for_out_of_bounds_timestamp`` session property.
+                                                         ``read_null_for_out_of_bounds_timestamp`` session property.
 
                                                          Only enable this to recover data from files that would
                                                          otherwise be unreadable. Column statistics still describe
@@ -315,8 +315,8 @@ Property Name                                            Description            
                                                          ``hive.read-null-for-out-of-bounds-timestamp``
                                                          configuration property, which also describes caveats.
                                                          Not supported by native execution.
-``s3_select_pushdown_enabled``                            Enable S3 Select pushdown. See
-                                                         `S3 Select Pushdown`_ for details.                           ``false``
+``s3_select_pushdown_enabled``                            Enable query pushdown to AWS S3 Select
+                                                         service.                                                     ``false``
 ======================================================== ============================================================ ============
 
 Avro Configuration Properties
