@@ -14,6 +14,7 @@
 package com.facebook.presto.operator.scalar;
 
 import com.facebook.presto.Session;
+import com.facebook.presto.common.type.ArrayType;
 import com.facebook.presto.common.type.BigintType;
 import com.facebook.presto.common.type.DateType;
 import com.facebook.presto.common.type.SqlDate;
@@ -51,6 +52,7 @@ import java.time.ZoneOffset;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 import static com.facebook.presto.SystemSessionProperties.LEGACY_TIMESTAMP_WITH_TIMEZONE;
 import static com.facebook.presto.SystemSessionProperties.isLegacyTimestamp;
@@ -1265,12 +1267,296 @@ public abstract class TestDateTimeFunctionsBase
         }
     }
 
+    @Test
+    public void testHourInZone()
+    {
+        // Values are labeled New York and the session is Los Angeles. The zone argument decides the result.
+        // 2027-03-14 02:30 UTC.
+        String twoThirtyUtc = "TIMESTAMP '2027-03-13 21:30:00 America/New_York'";
+        // 2027-11-07 08:30 and 09:30 UTC both read 01:30 in Los Angeles.
+        String firstOneThirty = "TIMESTAMP '2027-11-07 03:30:00 America/New_York'";
+        String secondOneThirty = "TIMESTAMP '2027-11-07 04:30:00 America/New_York'";
+        // 2027-03-14 10:30 UTC reads 03:30 in Los Angeles, just after it skips 02:xx.
+        String afterLosAngelesGap = "TIMESTAMP '2027-03-14 06:30:00 America/New_York'";
+
+        forEachTimestampWithTimeZoneMode(assertions -> {
+            assertions.assertFunction("hour(" + twoThirtyUtc + ", 'UTC')", BIGINT, 2L);
+            assertions.assertFunction("hour(" + twoThirtyUtc + ", 'Asia/Kolkata')", BIGINT, 8L);
+            assertions.assertFunction("hour(" + twoThirtyUtc + ", 'America/New_York')", BIGINT, 21L);
+            assertions.assertFunction("hour(" + twoThirtyUtc + ", 'America/Los_Angeles')", BIGINT, 18L);
+            assertions.assertFunction("hour(" + firstOneThirty + ", 'America/Los_Angeles')", BIGINT, 1L);
+            assertions.assertFunction("hour(" + secondOneThirty + ", 'America/Los_Angeles')", BIGINT, 1L);
+            assertions.assertFunction("hour(" + afterLosAngelesGap + ", 'America/Los_Angeles')", BIGINT, 3L);
+            assertions.assertFunction("hour(" + twoThirtyUtc + ", '+05:30')", BIGINT, 8L);
+            assertions.assertFunction("hour(" + twoThirtyUtc + ", CAST(NULL AS VARCHAR))", BIGINT, null);
+            assertions.assertInvalidFunction("hour(" + twoThirtyUtc + ", 'Mars/Olympus')", "Unknown time zone: 'Mars/Olympus'");
+            assertions.assertInvalidFunction("hour(" + twoThirtyUtc + ", '')", "Unknown time zone: ''");
+        });
+    }
+
+    @Test
+    public void testNonConstantZoneArgument()
+    {
+        // bound_timestamp_with_timezone is 1970-01-01 00:01:00.999 UTC, which is 05:31 in Kolkata. Each element reads the value in its own zone.
+        forEachTimestampWithTimeZoneMode(assertions ->
+                assertions.assertFunction(
+                        "zip_with(ARRAY[bound_timestamp_with_timezone, bound_timestamp_with_timezone], ARRAY['UTC', 'Asia/Kolkata'], (t, zone) -> hour(t, zone))",
+                        new ArrayType(BIGINT),
+                        ImmutableList.of(0L, 5L)));
+    }
+
+    @Test
+    public void testFieldsInZone()
+    {
+        // 2027-01-01 03:30:45.123 UTC is 2026-12-31 19:30:45 in Los Angeles and 2027-01-01 09:00:45 in Kolkata.
+        String newYear = "TIMESTAMP '2026-12-31 22:30:45.123 America/New_York'";
+        // 2027-01-04 03:30 UTC is the Monday of ISO week 1 of 2027 in UTC and Kolkata, and the Sunday of ISO week 53 of 2026 in Los Angeles.
+        String firstMonday = "TIMESTAMP '2027-01-03 22:30:00.123 America/New_York'";
+
+        forEachTimestampWithTimeZoneMode(assertions -> {
+            assertFieldInZones(assertions, "year", newYear, 2027, 2026, 2027);
+            assertFieldInZones(assertions, "quarter", newYear, 1, 4, 1);
+            assertFieldInZones(assertions, "month", newYear, 1, 12, 1);
+            assertFieldInZones(assertions, "day", newYear, 1, 31, 1);
+            assertFieldInZones(assertions, "day_of_month", newYear, 1, 31, 1);
+            assertFieldInZones(assertions, "day_of_week", newYear, 5, 4, 5);
+            assertFieldInZones(assertions, "dow", newYear, 5, 4, 5);
+            assertFieldInZones(assertions, "day_of_year", newYear, 1, 365, 1);
+            assertFieldInZones(assertions, "doy", newYear, 1, 365, 1);
+            assertFieldInZones(assertions, "minute", newYear, 30, 30, 0);
+            assertFieldInZones(assertions, "second", newYear, 45, 45, 45);
+            assertFieldInZones(assertions, "week", firstMonday, 1, 53, 1);
+            assertFieldInZones(assertions, "week_of_year", firstMonday, 1, 53, 1);
+            assertFieldInZones(assertions, "year_of_week", firstMonday, 2027, 2026, 2027);
+            assertFieldInZones(assertions, "yow", firstMonday, 2027, 2026, 2027);
+
+            assertions.assertFunction("last_day_of_month(" + newYear + ", 'UTC')", DateType.DATE, toDate(LocalDate.of(2027, 1, 31)));
+            assertions.assertFunction("last_day_of_month(" + newYear + ", 'America/Los_Angeles')", DateType.DATE, toDate(LocalDate.of(2026, 12, 31)));
+
+            assertions.assertFunction("to_iso8601(" + newYear + ", 'UTC')", createVarcharType(35), "2027-01-01T03:30:45.123Z");
+            assertions.assertFunction("to_iso8601(" + newYear + ", 'America/Los_Angeles')", createVarcharType(35), "2026-12-31T19:30:45.123-08:00");
+            assertions.assertFunction("to_iso8601(" + newYear + ", 'Asia/Kolkata')", createVarcharType(35), "2027-01-01T09:00:45.123+05:30");
+
+            assertions.assertInvalidFunction("second(" + newYear + ", 'Mars/Olympus')", "Unknown time zone: 'Mars/Olympus'");
+        });
+    }
+
+    @Test
+    public void testDateTruncInZone()
+    {
+        // The result is the instant that starts the unit in the zone argument, labeled with that zone.
+        forEachTimestampWithTimeZoneMode(assertions -> {
+            // 2026-12-14 20:00 UTC: 12-15 01:30 in Kolkata, 12-14 14:00 in Chicago.
+            String value = "TIMESTAMP '2026-12-14 15:00:00 America/New_York'";
+            assertions.assertFunction("date_trunc('day', " + value + ", 'Asia/Kolkata')", TIMESTAMP_WITH_TIME_ZONE, instantInZone("2026-12-14T18:30:00Z", "Asia/Kolkata"));
+            assertions.assertFunction("date_trunc('month', " + value + ", 'America/Chicago')", TIMESTAMP_WITH_TIME_ZONE, instantInZone("2026-12-01T06:00:00Z", "America/Chicago"));
+            // 2027-03-14 02:45 UTC is 08:15 in Kolkata.
+            assertions.assertFunction(
+                    "date_trunc('hour', TIMESTAMP '2027-03-13 21:45:00 America/New_York', 'Asia/Kolkata')",
+                    TIMESTAMP_WITH_TIME_ZONE,
+                    instantInZone("2027-03-14T02:30:00Z", "Asia/Kolkata"));
+            assertions.assertFunction(
+                    "date_trunc('second', TIMESTAMP '2027-03-13 21:45:00.123 America/New_York', 'Asia/Kolkata')",
+                    TIMESTAMP_WITH_TIME_ZONE,
+                    instantInZone("2027-03-14T02:45:00Z", "Asia/Kolkata"));
+            // 2027-11-07 08:30 and 09:30 UTC both read 01:30 in Los Angeles.
+            String firstOneThirty = "TIMESTAMP '2027-11-07 03:30:00 America/New_York'";
+            String secondOneThirty = "TIMESTAMP '2027-11-07 04:30:00 America/New_York'";
+            assertions.assertFunction(
+                    "date_trunc('hour', " + firstOneThirty + ", 'America/Los_Angeles')",
+                    TIMESTAMP_WITH_TIME_ZONE,
+                    instantInZone("2027-11-07T08:00:00Z", "America/Los_Angeles"));
+            assertions.assertFunction(
+                    "date_trunc('hour', " + secondOneThirty + ", 'America/Los_Angeles')",
+                    TIMESTAMP_WITH_TIME_ZONE,
+                    instantInZone("2027-11-07T09:00:00Z", "America/Los_Angeles"));
+            assertions.assertFunction(
+                    "date_trunc('day', " + secondOneThirty + ", 'America/Los_Angeles')",
+                    TIMESTAMP_WITH_TIME_ZONE,
+                    instantInZone("2027-11-07T07:00:00Z", "America/Los_Angeles"));
+            // 2027-03-14 10:30 UTC is 03:30 in Los Angeles, just after it skips 02:xx. That day starts at 08:00 UTC and is 23 hours long.
+            String afterLosAngelesGap = "TIMESTAMP '2027-03-14 06:30:00 America/New_York'";
+            assertions.assertFunction(
+                    "date_trunc('hour', " + afterLosAngelesGap + ", 'America/Los_Angeles')",
+                    TIMESTAMP_WITH_TIME_ZONE,
+                    instantInZone("2027-03-14T10:00:00Z", "America/Los_Angeles"));
+            assertions.assertFunction(
+                    "date_trunc('day', " + afterLosAngelesGap + ", 'America/Los_Angeles')",
+                    TIMESTAMP_WITH_TIME_ZONE,
+                    instantInZone("2027-03-14T08:00:00Z", "America/Los_Angeles"));
+
+            // The result is labeled with the zone, so even a unit of an hour fails on an unknown zone.
+            assertions.assertInvalidFunction("date_trunc('hour', " + value + ", 'Mars/Olympus')", "Unknown time zone: 'Mars/Olympus'");
+        });
+    }
+
+    @Test
+    public void testDateAddInZone()
+    {
+        // Day and longer units add on the calendar of the zone argument, and the result is labeled with that zone.
+        // 2027-03-14 06:30 UTC is 03-13 22:30 in Los Angeles, the evening before it skips 02:xx.
+        String value = "TIMESTAMP '2027-03-14 12:00:00 Asia/Kolkata'";
+        // 2027-11-08 09:30 UTC is 01:30 PST in Los Angeles. One day earlier, 01:30 occurs twice: 08:30 and 09:30 UTC.
+        String afterFallBack = "TIMESTAMP '2027-11-08 04:30:00 America/New_York'";
+
+        forEachTimestampWithTimeZoneMode(assertions -> {
+            // 03-14 22:30 in Los Angeles is 23 hours later.
+            assertions.assertFunction(
+                    "date_add('day', 1, " + value + ", 'America/Los_Angeles')",
+                    TIMESTAMP_WITH_TIME_ZONE,
+                    instantInZone("2027-03-15T05:30:00Z", "America/Los_Angeles"));
+            assertions.assertFunction("date_add('day', 1, " + value + ", 'UTC')", TIMESTAMP_WITH_TIME_ZONE, instantInZone("2027-03-15T06:30:00Z", "UTC"));
+            // 04-13 22:30 in Los Angeles is 04-14 05:30 UTC.
+            assertions.assertFunction(
+                    "date_add('month', 1, " + value + ", 'America/Los_Angeles')",
+                    TIMESTAMP_WITH_TIME_ZONE,
+                    instantInZone("2027-04-14T05:30:00Z", "America/Los_Angeles"));
+            assertions.assertFunction("date_add('month', 1, " + value + ", 'UTC')", TIMESTAMP_WITH_TIME_ZONE, instantInZone("2027-04-14T06:30:00Z", "UTC"));
+            assertions.assertFunction(
+                    "date_add('hour', 1, " + value + ", 'America/Los_Angeles')",
+                    TIMESTAMP_WITH_TIME_ZONE,
+                    instantInZone("2027-03-14T07:30:00Z", "America/Los_Angeles"));
+            // 01:30 on 11-07 occurs twice in Los Angeles. The result keeps the input's Los Angeles offset, -08:00.
+            assertions.assertFunction(
+                    "date_add('day', -1, " + afterFallBack + ", 'America/Los_Angeles')",
+                    TIMESTAMP_WITH_TIME_ZONE,
+                    instantInZone("2027-11-07T09:30:00Z", "America/Los_Angeles"));
+
+            // The result is labeled with the zone, so even a unit of an hour fails on an unknown zone.
+            assertions.assertInvalidFunction("date_add('hour', 1, " + value + ", 'Mars/Olympus')", "Unknown time zone: 'Mars/Olympus'");
+        });
+    }
+
+    @Test
+    public void testDateDiffInZone()
+    {
+        // 2027-03-14 06:30 UTC to 2027-03-15 05:30 UTC spans 23 hours: one calendar day in Los Angeles, which skips 02:xx in between,
+        // and none in UTC. The labels play no part.
+        String from = "TIMESTAMP '2027-03-14 01:30:00 America/New_York'";
+        String to = "TIMESTAMP '2027-03-15 11:00:00 Asia/Kolkata'";
+
+        forEachTimestampWithTimeZoneMode(assertions -> {
+            assertions.assertFunction("date_diff('day', " + from + ", " + to + ", 'America/Los_Angeles')", BIGINT, 1L);
+            assertions.assertFunction("date_diff('day', " + from + ", " + to + ", 'UTC')", BIGINT, 0L);
+            assertions.assertFunction("date_diff('hour', " + from + ", " + to + ", 'America/Los_Angeles')", BIGINT, 23L);
+            assertions.assertFunction("date_diff('hour', " + from + ", " + to + ", 'UTC')", BIGINT, 23L);
+            // An hour has the same length in every zone, so date_diff('hour', ...) never reads the zone.
+            assertions.assertFunction("date_diff('hour', " + from + ", " + to + ", 'Mars/Olympus')", BIGINT, 23L);
+            assertions.assertInvalidFunction("date_diff('day', " + from + ", " + to + ", 'Mars/Olympus')", "Unknown time zone: 'Mars/Olympus'");
+        });
+    }
+
+    @Test
+    public void testFormatDatetimeInZone()
+    {
+        // 2027-03-14 02:30 UTC.
+        String twoThirtyUtc = "TIMESTAMP '2027-03-13 21:30:00 America/New_York'";
+        // 2027-03-13 21:00 UTC is 02:30 on 03-14 in Kolkata.
+        String twoThirtyKolkata = "TIMESTAMP '2027-03-13 16:00:00 America/New_York'";
+        // 2027-11-07 08:30 and 09:30 UTC both read 01:30 in Los Angeles.
+        String firstOneThirty = "TIMESTAMP '2027-11-07 08:30:00 UTC'";
+        String secondOneThirty = "TIMESTAMP '2027-11-07 09:30:00 UTC'";
+
+        forEachTimestampWithTimeZoneMode(assertions -> {
+            // Zone fields render the zone argument.
+            assertions.assertFunction("format_datetime(" + twoThirtyUtc + ", 'yyyy-MM-dd HH:mm ZZZ', 'UTC')", VARCHAR, "2027-03-14 02:30 UTC");
+            assertions.assertFunction("format_datetime(" + twoThirtyKolkata + ", 'yyyy-MM-dd hh:mm a ZZ', 'Asia/Kolkata')", VARCHAR, "2027-03-14 02:30 AM +05:30");
+            assertions.assertFunction("format_datetime(" + twoThirtyUtc + ", 'yyyy-MM-dd HH:mm ZZZ', 'America/New_York')", VARCHAR, "2027-03-13 21:30 America/New_York");
+            assertions.assertFunction("format_datetime(" + firstOneThirty + ", 'HH:mm ZZ', 'America/Los_Angeles')", VARCHAR, "01:30 -07:00");
+            assertions.assertFunction("format_datetime(" + secondOneThirty + ", 'HH:mm ZZ', 'America/Los_Angeles')", VARCHAR, "01:30 -08:00");
+            assertions.assertFunction("format_datetime(" + twoThirtyUtc + ", 'HH:mm ZZZ', 'Asia/Kolkata')", VARCHAR, "08:00 Asia/Kolkata");
+
+            assertions.assertInvalidFunction("format_datetime(" + twoThirtyUtc + ", 'HH:mm', 'Mars/Olympus')", "Unknown time zone: 'Mars/Olympus'");
+        });
+    }
+
+    @Test
+    public void testDateFormatInZone()
+    {
+        // 2027-03-14 02:30 UTC.
+        String twoThirtyUtc = "TIMESTAMP '2027-03-13 21:30:00 America/New_York'";
+        // 2027-03-13 21:00 UTC is 02:30 on 03-14 in Kolkata.
+        String twoThirtyKolkata = "TIMESTAMP '2027-03-13 16:00:00 America/New_York'";
+
+        forEachTimestampWithTimeZoneMode(assertions -> {
+            assertions.assertFunction("date_format(" + twoThirtyUtc + ", '%Y-%m-%d+%H', 'UTC')", VARCHAR, "2027-03-14+02");
+            assertions.assertFunction("date_format(" + twoThirtyKolkata + ", '%Y-%m-%d %h:%i:%s %p', 'Asia/Kolkata')", VARCHAR, "2027-03-14 02:30:00 AM");
+            assertions.assertFunction("date_format(" + twoThirtyUtc + ", '%m-%d %H:%i', 'Asia/Kolkata')", VARCHAR, "03-14 08:00");
+
+            assertions.assertInvalidFunction("date_format(" + twoThirtyUtc + ", '%H:%i', 'Mars/Olympus')", "Unknown time zone: 'Mars/Olympus'");
+        });
+    }
+
+    @Test
+    public void testDateInZone()
+    {
+        // 2027-03-13 21:00 UTC is 02:30 on 03-14 in Kolkata.
+        String kolkataNextDay = "TIMESTAMP '2027-03-13 13:00:00 America/Los_Angeles'";
+        // 2027-03-14 04:30 UTC is 23:30 on 03-13 in New York.
+        String newYorkPreviousDay = "TIMESTAMP '2027-03-14 10:00:00 Asia/Kolkata'";
+
+        forEachTimestampWithTimeZoneMode(assertions -> {
+            assertions.assertFunction("date(" + kolkataNextDay + ", 'Asia/Kolkata')", DateType.DATE, toDate(LocalDate.of(2027, 3, 14)));
+            assertions.assertFunction("date(" + kolkataNextDay + ", 'UTC')", DateType.DATE, toDate(LocalDate.of(2027, 3, 13)));
+            assertions.assertFunction("date(" + newYorkPreviousDay + ", 'America/New_York')", DateType.DATE, toDate(LocalDate.of(2027, 3, 13)));
+            assertions.assertFunction("date(" + newYorkPreviousDay + ", 'UTC')", DateType.DATE, toDate(LocalDate.of(2027, 3, 14)));
+
+            assertions.assertInvalidFunction("date(" + kolkataNextDay + ", 'Mars/Olympus')", "Unknown time zone: 'Mars/Olympus'");
+        });
+
+        // A DATE argument is cast to midnight in the session zone: 2027-01-01 00:00 in Kolkata is 2026-12-31 10:30 in Los Angeles.
+        try (FunctionAssertions kolkataSession = new FunctionAssertions(renderingSession(getTimeZoneKey("Asia/Kolkata"), false))) {
+            kolkataSession.assertFunction("date(DATE '2027-01-01', 'America/Los_Angeles')", DateType.DATE, toDate(LocalDate.of(2026, 12, 31)));
+        }
+    }
+
+    @Test
+    public void testTimeZoneOffsetInZone()
+    {
+        // Both read 01:30 in Los Angeles: first in PDT (-07:00), then in PST (-08:00).
+        String firstOneThirty = "TIMESTAMP '2027-11-07 08:30:00 UTC'";
+        String secondOneThirty = "TIMESTAMP '2027-11-07 09:30:00 UTC'";
+
+        forEachTimestampWithTimeZoneMode(assertions -> {
+            assertions.assertFunction("timezone_hour(TIMESTAMP '2027-01-01 03:30:00 UTC', 'America/Los_Angeles')", BIGINT, -8L);
+            assertions.assertFunction("timezone_hour(TIMESTAMP '2027-07-01 03:30:00 UTC', 'America/Los_Angeles')", BIGINT, -7L);
+            assertions.assertFunction("timezone_hour(" + firstOneThirty + ", 'America/Los_Angeles')", BIGINT, -7L);
+            assertions.assertFunction("timezone_hour(" + secondOneThirty + ", 'America/Los_Angeles')", BIGINT, -8L);
+            assertions.assertFunction("timezone_hour(" + firstOneThirty + ", 'Asia/Kolkata')", BIGINT, 5L);
+            assertions.assertFunction("timezone_minute(" + firstOneThirty + ", 'Asia/Kolkata')", BIGINT, 30L);
+            assertions.assertFunction("timezone_hour(" + firstOneThirty + ", '+05:30')", BIGINT, 5L);
+            assertions.assertFunction("timezone_minute(" + firstOneThirty + ", '+05:30')", BIGINT, 30L);
+            assertions.assertFunction("timezone_hour(" + firstOneThirty + ", '-03:30')", BIGINT, -3L);
+            assertions.assertFunction("timezone_minute(" + firstOneThirty + ", '-03:30')", BIGINT, -30L);
+
+            assertions.assertInvalidFunction("timezone_hour(" + firstOneThirty + ", 'Mars/Olympus')", "Unknown time zone: 'Mars/Olympus'");
+            assertions.assertInvalidFunction("timezone_minute(" + firstOneThirty + ", 'Mars/Olympus')", "Unknown time zone: 'Mars/Olympus'");
+        });
+    }
+
     private Session renderingSession(TimeZoneKey timeZoneKey, boolean legacyTimestampWithTimezone)
     {
         return Session.builder(this.session)
                 .setTimeZoneKey(timeZoneKey)
                 .setSystemProperty(LEGACY_TIMESTAMP_WITH_TIMEZONE, String.valueOf(legacyTimestampWithTimezone))
                 .build();
+    }
+
+    // Runs the assertions in a Los Angeles session with legacy_timestamp_with_timezone enabled and disabled.
+    private void forEachTimestampWithTimeZoneMode(Consumer<FunctionAssertions> check)
+    {
+        for (boolean legacyTimestampWithTimezone : new boolean[] {true, false}) {
+            try (FunctionAssertions assertions = new FunctionAssertions(renderingSession(getTimeZoneKey("America/Los_Angeles"), legacyTimestampWithTimezone))) {
+                check.accept(assertions);
+            }
+        }
+    }
+
+    private static void assertFieldInZones(FunctionAssertions assertions, String function, String value, long utc, long losAngeles, long kolkata)
+    {
+        assertions.assertFunction(function + "(" + value + ", 'UTC')", BIGINT, utc);
+        assertions.assertFunction(function + "(" + value + ", 'America/Los_Angeles')", BIGINT, losAngeles);
+        assertions.assertFunction(function + "(" + value + ", 'Asia/Kolkata')", BIGINT, kolkata);
     }
 
     @Test
@@ -1545,5 +1831,10 @@ public abstract class TestDateTimeFunctionsBase
     private static SqlTimestampWithTimeZone toTimestampWithTimeZone(DateTime dateTime)
     {
         return new SqlTimestampWithTimeZone(dateTime.getMillis(), getTimeZoneKey(dateTime.getZone().getID()));
+    }
+
+    private static SqlTimestampWithTimeZone instantInZone(String instant, String zone)
+    {
+        return new SqlTimestampWithTimeZone(Instant.parse(instant).toEpochMilli(), getTimeZoneKey(zone));
     }
 }
