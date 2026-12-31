@@ -245,28 +245,6 @@ Property Name                                            Description            
 ``hive.read-null-for-out-of-bounds-timestamp``           Read an ORC or DWRF timestamp that falls outside the         ``false``
                                                          supported range as ``NULL`` instead of failing the query.
                                                          Also toggleable through the
-                                                         ``orc_use_column_names``                                 Enable accessing ORC columns by name in the
-                                                         ORC file metadata, instead of their ordinal
-                                                         position. The default is set by the
-                                                         ``hive.orc.use-column-names`` configuration
-                                                         property.                                                    ``false``
-``parquet_use_column_names``                             Enable accessing Parquet columns by name in the
-                                                         Parquet file metadata, instead of their ordinal
-                                                         position. The default is set by the
-                                                         ``hive.parquet.use-column-names`` configuration
-                                                         property.                                                    ``false``
-``parquet_writer_version``                               Parquet writer version. Supported values are
-                                                         ``PARQUET_1_0`` and ``PARQUET_2_0``. The default
-                                                         is set by the ``hive.parquet.writer.version``
-                                                         configuration property.                                      ``PARQUET_1_0``
-``quick_stats_enabled``                                  Enable quick stats for Hive tables. See
-                                                         `Table Statistics`_ for details.                             ``false``
-``quick_stats_estimate_ndv_stat``                        Estimate the number of distinct values (NDV)
-                                                         statistic in quick stats. Only applicable when
-                                                         ``quick_stats_enabled`` is enabled.                          ``false``
-``quick_stats_inline_build_timeout``                     Timeout for building quick stats inline during
-                                                         query planning. Only applicable when
-                                                         ``quick_stats_enabled`` is enabled.                          ``60s``
 ``read_null_for_out_of_bounds_timestamp`` session property.
 
                                                          Only enable this to recover data from files that would
@@ -274,8 +252,6 @@ Property Name                                            Description            
                                                          such a value as non-null, so statistics-based pruning can
                                                          skip a stripe or row group that would now return ``NULL``.
                                                          Not supported by native execution.
-``s3_select_pushdown_enabled``                            Enable S3 Select pushdown. See
-                                                         `S3 Select Pushdown`_ for details.                           ``false``
 
 ``hive.parquet.use-column-names``                        Enable accessing Parquet columns by name in the Parquet      ``false``
                                                          file metadata, instead of their ordinal position. Also
