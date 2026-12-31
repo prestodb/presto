@@ -13,6 +13,8 @@
  */
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -1502,6 +1504,47 @@ TEST_F(ShuffleTest, shuffleReadRuntimeStats) {
     ASSERT_GT(numBatchesStat.count, 0);
     ASSERT_GT(numBatchesStat.sum, 0);
     ASSERT_EQ(velox::RuntimeCounter::Unit::kNone, numBatchesStat.unit);
+  }
+}
+
+TEST_F(ShuffleTest, pendingReadRetainsSourceAndQueue) {
+  LocalPersistentShuffleFactory factory;
+  const auto& path = tempDir_->getPath();
+  auto writer = factory.createWriter(localShuffleWriteInfo(path, 2), pool());
+  writer->collect(0, "", "row");
+  writer->noMoreData(true);
+
+  for (const int partition : {0, 1}) {
+    SCOPED_TRACE(partition);
+    auto queue = std::make_shared<exec::ExchangeQueue>(1, 0);
+    {
+      std::lock_guard<std::mutex> lock(queue->mutex());
+      queue->addSourceLocked();
+    }
+    queue->noMoreSources();
+    auto source = std::make_shared<ShuffleExchangeSource>(
+        "pending-read",
+        partition,
+        queue,
+        factory.createReader(
+            localShuffleReadInfo(path, partition), partition, pool()),
+        pool());
+    std::weak_ptr<ShuffleExchangeSource> weakSource = source;
+    std::weak_ptr<exec::ExchangeQueue> weakQueue = queue;
+
+    // Leave the deferred callback unbound until all external owners are gone.
+    auto response = source->request(1 << 20, {});
+    source->close();
+    queue->close();
+    source.reset();
+    queue.reset();
+    ASSERT_FALSE(weakSource.expired());
+    ASSERT_FALSE(weakQueue.expired());
+
+    // Partition 0 returns a page and partition 1 returns end of input.
+    EXPECT_EQ(std::move(response).get().atEnd, partition == 1);
+    EXPECT_TRUE(weakSource.expired());
+    EXPECT_TRUE(weakQueue.expired());
   }
 }
 
