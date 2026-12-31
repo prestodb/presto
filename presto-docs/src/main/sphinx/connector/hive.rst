@@ -208,7 +208,7 @@ Property Name                                            Description            
                                                          on write. See `Table Statistics <#table-statistics>`__ for
                                                          details.
 
-``hive.s3select-pushdown.enabled``                       Enable query pushdown to AWS S3 Select service.              ``false``
+``hive.s3select-pushdown.enabled``                       Enable S3 Select pushdown.                                   ``false``
 
 ``hive.s3select-pushdown.max-connections``               Maximum number of simultaneously open connections to S3 for    500
                                                          S3SelectPushdown.
@@ -315,8 +315,7 @@ Property Name                                            Description            
                                                          ``hive.read-null-for-out-of-bounds-timestamp``
                                                          configuration property, which also describes caveats.
                                                          Not supported by native execution.
-``s3_select_pushdown_enabled``                            Enable query pushdown to AWS S3 Select
-                                                         service.                                                     ``false``
+``s3_select_pushdown_enabled``                            Enable S3 Select pushdown.                                   ``false``
 ======================================================== ============================================================ ============
 
 Avro Configuration Properties
