@@ -36,7 +36,7 @@ ShuffleExchangeSource::request(
   auto nextBatch = [this, maxBytes]() {
     return std::move(shuffleReader_->next(maxBytes))
         .deferValue(
-            [this](
+            [this, self = shared_from_this()](
                 std::vector<std::unique_ptr<ShuffleSerializedPage>>&& batches) {
               std::vector<velox::ContinuePromise> promises;
               int64_t totalBytes{0};
