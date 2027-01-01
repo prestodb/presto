@@ -35,6 +35,7 @@ import com.facebook.presto.spi.plan.FilterNode;
 import com.facebook.presto.spi.plan.JoinNode;
 import com.facebook.presto.spi.plan.PlanNode;
 import com.facebook.presto.spi.plan.TableScanNode;
+import com.facebook.presto.spi.plan.ValuesNode;
 import com.facebook.presto.spi.relation.CallExpression;
 import com.facebook.presto.spi.relation.ConstantExpression;
 import com.facebook.presto.spi.relation.RowExpression;
@@ -1093,20 +1094,20 @@ public class TestIcebergLogicalPlanner
                     anyTree(strictTableScan(tableName, identityMap("a", "b"))));
             assertEquals(partitionsLazyLoadingCountMetric2.getCount(), 2);
 
-            // Perform further reducible optimization regardless of whether the number of partitions exceeds the threshold
+            // Perform further reducible optimization directly from manifest-list bounds without triggering lazy partition loading
             assertQuery(sessionWithThresholdBigger, "select min(a), max(b) from " + tableName, "values(1, '1002')");
             assertPlan(sessionWithThresholdBigger, "select min(a), max(b) from " + tableName,
                     anyNot(AggregationNode.class, strictProject(
                             ImmutableMap.of("a", expression("1"), "b", expression("1002")),
                             anyTree(values()))));
-            assertEquals(partitionsLazyLoadingCountMetric.getCount(), 3);
+            assertEquals(partitionsLazyLoadingCountMetric.getCount(), 2);
 
             assertQuery(sessionWithThresholdSmaller, "select min(a), max(b) from " + tableName, "values(1, '1002')");
             assertPlan(sessionWithThresholdSmaller, "select min(a), max(b) from " + tableName,
                     anyNot(AggregationNode.class, strictProject(
                             ImmutableMap.of("a", expression("1"), "b", expression("1002")),
                             anyTree(values()))));
-            assertEquals(partitionsLazyLoadingCountMetric2.getCount(), 3);
+            assertEquals(partitionsLazyLoadingCountMetric2.getCount(), 2);
         }
         finally {
             queryRunner.execute("DROP TABLE IF EXISTS " + tableName);
@@ -1200,6 +1201,109 @@ public class TestIcebergLogicalPlanner
         }
         finally {
             queryRunner.execute("DROP TABLE IF EXISTS metadata_optimize_partition_evolution");
+        }
+    }
+
+    @Test(dataProvider = "push_down_filter_enabled")
+    public void testMetadataQueryOptimizerUsesManifestListBounds(boolean enabled)
+    {
+        QueryRunner queryRunner = getQueryRunner();
+        String schemaName = getSession().getSchema().get();
+        String tableName = "metadata_manifest_list_bounds_" + randomTableSuffix();
+        String emptyTableName = "metadata_manifest_list_empty_" + randomTableSuffix();
+        String nullOnlyTableName = "metadata_manifest_list_nulls_" + randomTableSuffix();
+        String countKey = format(LAZY_LOADING_COUNT_KEY_TEMPLATE, schemaName, tableName);
+        String emptyCountKey = format(LAZY_LOADING_COUNT_KEY_TEMPLATE, schemaName, emptyTableName);
+        String nullCountKey = format(LAZY_LOADING_COUNT_KEY_TEMPLATE, schemaName, nullOnlyTableName);
+        try {
+            // 1. Empty table (no snapshots): returns NULLs folded to ValuesNode without TableScan or IcebergPartitionLoader
+            queryRunner.execute("CREATE TABLE " + emptyTableName + " (v1 int, ds varchar) WITH (partitioning = ARRAY['ds'])");
+            Session emptySession = getSessionWithOptimizeMetadataQueries(enabled);
+            assertQuery(emptySession, "SELECT min(ds), max(ds) FROM " + emptyTableName, "VALUES (CAST(NULL AS varchar), CAST(NULL AS varchar))");
+            assertPlan(emptySession, "SELECT min(ds), max(ds) FROM " + emptyTableName,
+                    enabled
+                            ? output(project(exchange(values())))
+                            : output(aggregation(ImmutableMap.of(), values("ds"))));
+            assertNull(emptySession.getRuntimeStats().getMetrics().get(emptyCountKey));
+
+            // 2. Null-only partition values: returns NULLs without calling IcebergPartitionLoader
+            queryRunner.execute("CREATE TABLE " + nullOnlyTableName + " (v1 int, ds varchar) WITH (partitioning = ARRAY['ds'])");
+            queryRunner.execute("INSERT INTO " + nullOnlyTableName + " VALUES (1, NULL), (2, NULL)");
+            Session nullSession = getSessionWithOptimizeMetadataQueries(enabled);
+            assertQuery(nullSession, "SELECT min(ds), max(ds) FROM " + nullOnlyTableName, "VALUES (CAST(NULL AS varchar), CAST(NULL AS varchar))");
+            assertPlan(nullSession, "SELECT min(ds), max(ds) FROM " + nullOnlyTableName,
+                    anyNot(AggregationNode.class, anyTree(node(ValuesNode.class))));
+            assertNull(nullSession.getRuntimeStats().getMetrics().get(nullCountKey));
+
+            // 3. Multi-manifest append-only table with VARCHAR, INT, DATE, and NULL partition values
+            queryRunner.execute("CREATE TABLE " + tableName + " (v1 int, ds varchar, p_int int, p_date date) " +
+                    "WITH (format_version = '2', partitioning = ARRAY['ds', 'p_int', 'p_date'])");
+            queryRunner.execute("INSERT INTO " + tableName + " VALUES " +
+                    "(1, '2026-12-01', 10, DATE '2026-12-01'), " +
+                    "(2, NULL, NULL, NULL)");
+            queryRunner.execute("INSERT INTO " + tableName + " VALUES " +
+                    "(3, '2026-12-04', 20, DATE '2026-12-04')");
+            queryRunner.execute("INSERT INTO " + tableName + " VALUES " +
+                    "(4, '2026-12-05', 30, DATE '2026-12-05')");
+
+            Session appendSession = getSessionWithOptimizeMetadataQueries(enabled);
+            assertQuery(appendSession,
+                    "SELECT min(ds), max(ds), min(p_int), max(p_int), min(p_date), max(p_date) FROM " + tableName,
+                    "VALUES ('2026-12-01', '2026-12-05', 10, 30, DATE '2026-12-01', DATE '2026-12-05')");
+            assertPlan(appendSession,
+                    "SELECT min(ds), max(ds), min(p_int), max(p_int) FROM " + tableName,
+                    anyNot(AggregationNode.class, strictProject(
+                            ImmutableMap.of(
+                                    "min_ds", expression("'2026-12-01'"),
+                                    "max_ds", expression("'2026-12-05'"),
+                                    "min_int", expression("10"),
+                                    "max_int", expression("30")),
+                            anyTree(values()))));
+            // 3b. Duplicate empty grouping sets ((), ()) produce 2 rows and must not collapse to a single ValuesNode row
+            Session groupingSetsSession = getSessionWithOptimizeMetadataQueries(enabled);
+            if (!enabled) {
+                assertQuery(
+                        groupingSetsSession,
+                        "SELECT min(ds), max(ds) FROM " + tableName + " GROUP BY GROUPING SETS ((), ())",
+                        "VALUES ('2026-12-01', '2026-12-05'), ('2026-12-01', '2026-12-05')");
+            }
+            assertPlan(
+                    groupingSetsSession,
+                    "SELECT min(ds), max(ds) FROM " + tableName + " GROUP BY GROUPING SETS ((), ())",
+                    anyTree(strictTableScan(tableName, identityMap("ds"))));
+            assertNull(appendSession.getRuntimeStats().getMetrics().get(countKey));
+
+            // 4. Metadata-level partition delete of max partition: must not return deleted bound '2026-12-05'
+            queryRunner.execute("DELETE FROM " + tableName + " WHERE ds = '2026-12-05'");
+            Session afterPartitionDeleteSession = getSessionWithOptimizeMetadataQueries(enabled);
+            assertQuery(afterPartitionDeleteSession,
+                    "SELECT min(ds), max(ds), max(p_int) FROM " + tableName,
+                    "VALUES ('2026-12-01', '2026-12-04', 20)");
+            assertPlan(afterPartitionDeleteSession,
+                    "SELECT min(ds), max(ds) FROM " + tableName,
+                    anyNot(AggregationNode.class, strictProject(
+                            ImmutableMap.of(
+                                    "min_ds", expression("'2026-12-01'"),
+                                    "max_ds", expression("'2026-12-04'")),
+                            anyTree(values()))));
+            assertNull(afterPartitionDeleteSession.getRuntimeStats().getMetrics().get(countKey));
+
+            // 5. Row-level delete (v2 position delete file on non-partition column): safely falls back to scan
+            queryRunner.execute("DELETE FROM " + tableName + " WHERE v1 = 3");
+            Session afterRowDeleteSession = getSessionWithOptimizeMetadataQueries(enabled);
+            if (!Boolean.valueOf(enabled)) {
+                assertQuery(afterRowDeleteSession,
+                        "SELECT min(ds), max(ds) FROM " + tableName,
+                        "VALUES ('2026-12-01', '2026-12-01')");
+            }
+            assertPlan(afterRowDeleteSession,
+                    "SELECT min(ds), max(ds) FROM " + tableName,
+                    anyTree(strictTableScan(tableName, identityMap("ds"))));
+        }
+        finally {
+            queryRunner.execute("DROP TABLE IF EXISTS " + tableName);
+            queryRunner.execute("DROP TABLE IF EXISTS " + emptyTableName);
+            queryRunner.execute("DROP TABLE IF EXISTS " + nullOnlyTableName);
         }
     }
 
