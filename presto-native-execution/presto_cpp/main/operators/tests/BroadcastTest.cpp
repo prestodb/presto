@@ -13,6 +13,11 @@
  */
 #include <boost/algorithm/string/join.hpp>
 #include <folly/Uri.h>
+#include <folly/executors/CPUThreadPoolExecutor.h>
+#include <functional>
+#include <latch>
+#include <mutex>
+#include <utility>
 #include "presto_cpp/main/common/Exception.h"
 #include "presto_cpp/main/operators/BroadcastExchangeSource.h"
 #include "presto_cpp/main/operators/BroadcastFile.h"
@@ -28,6 +33,7 @@
 #include "velox/core/QueryConfig.h"
 #include "velox/exec/Exchange.h"
 #include "velox/exec/ExchangeSource.h"
+#include "velox/exec/InMemoryExchangeClient.h"
 #include "velox/exec/tests/utils/OperatorTestBase.h"
 #include "velox/exec/tests/utils/PlanBuilder.h"
 #include "velox/exec/tests/utils/QueryAssertions.h"
@@ -647,7 +653,179 @@ void registerDescribingFileSystem() {
     return true;
   }();
 }
+
+constexpr std::string_view kHookedScheme{"test-hooked:"};
+
+// Runs a hook before the next open for read, so that a test can close a reader
+// while its file is being opened.
+class HookedFileSystem : public DescribingFileSystem {
+ public:
+  using DescribingFileSystem::DescribingFileSystem;
+
+  static inline std::function<void()> nextOpenHook;
+
+  std::string name() const override {
+    return "Hooked";
+  }
+
+  std::string_view extractPath(std::string_view path) const override {
+    return path.substr(kHookedScheme.size());
+  }
+
+  std::unique_ptr<velox::ReadFile> openFileForRead(
+      std::string_view path,
+      const velox::filesystems::FileOptions& options = {}) override {
+    // Own the path. The hook can release the reader that passed it in.
+    const std::string ownedPath{path};
+    if (auto hook = std::exchange(nextOpenHook, nullptr)) {
+      hook();
+    }
+    return DescribingFileSystem::openFileForRead(ownedPath, options);
+  }
+};
+
+void registerHookedFileSystem() {
+  [[maybe_unused]] static const bool registered = [] {
+    velox::filesystems::registerFileSystem(
+        [](std::string_view path) { return path.starts_with(kHookedScheme); },
+        [](std::shared_ptr<const velox::config::ConfigBase> config,
+           std::string_view)
+            -> std::shared_ptr<velox::filesystems::FileSystem> {
+          // The reader that called the hook does not keep its file system
+          // alive.
+          static const auto fileSystem =
+              std::make_shared<HookedFileSystem>(std::move(config));
+          return fileSystem;
+        });
+    return true;
+  }();
+}
 } // namespace
+
+TEST_P(BroadcastTest, pendingSizeRequestRetainsSourceAndQueue) {
+  auto tempDirectoryPath = exec::test::TempDirectoryPath::create();
+  const auto [rowType, filePaths] = executeBroadcastWrite(
+      {makeRowVector({makeFlatVector<int32_t>({1, 2, 3})})},
+      tempDirectoryPath->getPath());
+
+  auto queue = std::make_shared<exec::ExchangeQueue>(1, 0);
+  {
+    std::lock_guard<std::mutex> lock(queue->mutex());
+    queue->addSourceLocked();
+  }
+  queue->noMoreSources();
+  auto source = BroadcastExchangeSource::createExchangeSource(
+      fmt::format(
+          "batch://task?broadcastInfo={}",
+          fmt::format(kBroadcastFileInfoFormat, filePaths.at(0))),
+      0,
+      queue,
+      pool());
+  const std::weak_ptr<exec::ExchangeSource> weakSource = source;
+  const std::weak_ptr<exec::ExchangeQueue> weakQueue = queue;
+
+  // Leave the deferred callback unbound until all external owners are gone.
+  auto response = source->requestDataSizes({});
+  source->close();
+  queue->close();
+  source.reset();
+  queue.reset();
+  ASSERT_FALSE(weakSource.expired());
+  ASSERT_FALSE(weakQueue.expired());
+
+  VELOX_ASSERT_THROW(
+      std::move(response).get(), "BroadcastFileReader is closed");
+  EXPECT_TRUE(weakSource.expired());
+  EXPECT_TRUE(weakQueue.expired());
+}
+
+// A task is cancelled while it opens a broadcast file, and the next task on the
+// same worker starts a broadcast read. The next task must get its own rows.
+TEST_P(BroadcastTest, cancelledReadDoesNotChangeTheNextRead) {
+  registerHookedFileSystem();
+  auto tempDirectoryPath = exec::test::TempDirectoryPath::create();
+  // Without the fix, the next task's reader takes the memory of the cancelled
+  // one. Short names keep other allocations from taking it first.
+  const auto writeSplit = [&](const std::string& name,
+                              const RowVectorPtr& data) {
+    BroadcastFileWriter writer(
+        fmt::format("{}/{}", tempDirectoryPath->getPath(), name),
+        std::numeric_limits<uint64_t>::max(),
+        1 << 20,
+        getVectorSerdeOptions(GetParam().compressionKind),
+        pool());
+    writer.write(data);
+    writer.noMoreData();
+    const auto filePath = writer.fileStats()
+                              ->childAt(0)
+                              ->as<SimpleVector<StringView>>()
+                              ->valueAt(0)
+                              .str();
+    return fmt::format(
+        "batch://task?broadcastInfo={}",
+        fmt::format(
+            kBroadcastFileInfoFormat,
+            fmt::format("{}{}", kHookedScheme, filePath)));
+  };
+  const auto cancelledRows =
+      makeRowVector({makeFlatVector<int64_t>({1, 1, 1, 1, 1})});
+  const auto nextRows =
+      makeRowVector({makeFlatVector<int64_t>({2, 2, 2, 2, 2, 2, 2})});
+  const auto cancelledSplit = writeSplit("a", cancelledRows);
+  const auto nextSplit = writeSplit("b", nextRows);
+
+  // Hold the cancelled task's open until the next task has started.
+  std::latch opening{1};
+  std::latch nextStarted{1};
+  HookedFileSystem::nextOpenHook = [&]() {
+    opening.count_down();
+    nextStarted.wait();
+  };
+
+  // Runs one callback at a time, so the cancelled task's callback ends first.
+  folly::CPUThreadPoolExecutor executor(1);
+  const auto startRead = [&](const std::string& split) {
+    auto client = std::make_shared<exec::InMemoryExchangeClient>(
+        "task", 0, 1 << 20, 1, 0, pool(), &executor);
+    client->addRemoteTaskId(split);
+    client->noMoreRemoteTasks();
+    return client;
+  };
+  auto cancelledRead = startRead(cancelledSplit);
+  opening.wait();
+  cancelledRead->close();
+  cancelledRead.reset();
+  const auto nextRead = startRead(nextSplit);
+  nextStarted.count_down();
+
+  const auto options = getVectorSerdeOptions(GetParam().compressionKind);
+  std::vector<RowVectorPtr> actual;
+  bool atEnd{false};
+  while (!atEnd) {
+    ContinueFuture future{ContinueFuture::makeEmpty()};
+    const auto pages = nextRead->next(0, 1 << 20, &atEnd, &future);
+    for (const auto& page : pages) {
+      const auto stream = page->prepareStreamForDeserialize();
+      while (!stream->atEnd()) {
+        RowVectorPtr batch;
+        VectorStreamGroup::read(
+            stream.get(),
+            pool(),
+            asRowType(nextRows->type()),
+            getNamedVectorSerde("Presto"),
+            &batch,
+            options.get());
+        actual.push_back(std::move(batch));
+      }
+    }
+    if (pages.empty() && !atEnd) {
+      std::move(future).wait();
+    }
+  }
+  nextRead->close();
+  executor.join();
+  exec::test::assertEqualResults({nextRows}, actual);
+}
 
 TEST_P(BroadcastTest, broadcastReaderFallsBackWhenTheHandleIsRejected) {
   auto tempDirectoryPath = exec::test::TempDirectoryPath::create();
