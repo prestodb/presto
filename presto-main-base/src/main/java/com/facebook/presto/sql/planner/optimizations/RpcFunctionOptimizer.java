@@ -88,6 +88,9 @@ public class RpcFunctionOptimizer
     private final boolean nativePrestoOnSparkExecution;
     private final FunctionAndTypeManager functionAndTypeManager;
     private final RpcDeferredExecutionRegistry deferredExecutionRegistry;
+    // False on a run that a later run follows: a call it leaves in place, such as one still in a
+    // filter, may be lowered by the later run, so only the last run rejects unlowered deferred calls.
+    private final boolean rejectUnloweredDeferredCalls;
 
     public RpcFunctionOptimizer()
     {
@@ -123,12 +126,20 @@ public class RpcFunctionOptimizer
     public RpcFunctionOptimizer(Supplier<Set<String>> rpcFunctionNamesSupplier, StatsCalculator statsCalculator, RpcExecutionPolicy executionPolicy,
             boolean nativePrestoOnSparkExecution, FunctionAndTypeManager functionAndTypeManager, RpcDeferredExecutionRegistry deferredExecutionRegistry)
     {
+        this(rpcFunctionNamesSupplier, statsCalculator, executionPolicy, nativePrestoOnSparkExecution, functionAndTypeManager, deferredExecutionRegistry, true);
+    }
+
+    public RpcFunctionOptimizer(Supplier<Set<String>> rpcFunctionNamesSupplier, StatsCalculator statsCalculator, RpcExecutionPolicy executionPolicy,
+            boolean nativePrestoOnSparkExecution, FunctionAndTypeManager functionAndTypeManager, RpcDeferredExecutionRegistry deferredExecutionRegistry,
+            boolean rejectUnloweredDeferredCalls)
+    {
         this.rpcFunctionNamesSupplier = requireNonNull(rpcFunctionNamesSupplier, "rpcFunctionNamesSupplier is null");
         this.statsCalculator = statsCalculator;
         this.executionPolicy = requireNonNull(executionPolicy, "executionPolicy is null");
         this.nativePrestoOnSparkExecution = nativePrestoOnSparkExecution;
         this.functionAndTypeManager = functionAndTypeManager;
         this.deferredExecutionRegistry = requireNonNull(deferredExecutionRegistry, "deferredExecutionRegistry is null");
+        this.rejectUnloweredDeferredCalls = rejectUnloweredDeferredCalls;
     }
 
     public boolean isRpcFunction(CallExpression call)
@@ -154,9 +165,11 @@ public class RpcFunctionOptimizer
         requireNonNull(idAllocator, "idAllocator is null");
 
         if (!isRpcFunctionOptimizerEnabled(session)) {
-            Rewriter rewriter = new Rewriter(session, idAllocator, variableAllocator, rpcFunctionNamesSupplier, null,
-                    executionPolicy, nativePrestoOnSparkExecution, functionAndTypeManager, deferredExecutionRegistry);
-            rewriter.rejectUnloweredDeferredCalls(plan, "BATCH_DEFERRED requires rpc_function_optimizer_enabled=true");
+            if (rejectUnloweredDeferredCalls) {
+                Rewriter rewriter = new Rewriter(session, idAllocator, variableAllocator, rpcFunctionNamesSupplier, null,
+                        executionPolicy, nativePrestoOnSparkExecution, functionAndTypeManager, deferredExecutionRegistry);
+                rewriter.rejectUnloweredDeferredCalls(plan, "BATCH_DEFERRED requires rpc_function_optimizer_enabled=true");
+            }
             return PlanOptimizerResult.optimizerResult(plan, false);
         }
 
@@ -166,8 +179,10 @@ public class RpcFunctionOptimizer
         Rewriter rewriter = new Rewriter(session, idAllocator, variableAllocator, rpcFunctionNamesSupplier, statsProvider,
                 executionPolicy, nativePrestoOnSparkExecution, functionAndTypeManager, deferredExecutionRegistry);
         PlanNode rewrittenPlan = SimplePlanRewriter.rewriteWith(rewriter, plan, null);
-        rewriter.rejectUnloweredDeferredCalls(rewrittenPlan,
-                "BATCH_DEFERRED does not support RPC calls in this expression shape or inside lambdas");
+        if (rejectUnloweredDeferredCalls) {
+            rewriter.rejectUnloweredDeferredCalls(rewrittenPlan,
+                    "BATCH_DEFERRED does not support RPC calls in this expression shape or inside lambdas");
+        }
         return PlanOptimizerResult.optimizerResult(rewrittenPlan, rewriter.isPlanChanged());
     }
 
