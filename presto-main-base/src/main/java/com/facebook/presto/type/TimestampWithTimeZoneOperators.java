@@ -53,6 +53,8 @@ import static com.facebook.presto.spi.StandardErrorCode.INVALID_CAST_ARGUMENT;
 import static com.facebook.presto.type.DateTimeOperators.modulo24Hour;
 import static com.facebook.presto.util.DateTimeUtils.parseTimestampWithTimeZone;
 import static com.facebook.presto.util.DateTimeUtils.printTimestampWithTimeZone;
+import static com.facebook.presto.util.DateTimeZoneIndex.getChronology;
+import static com.facebook.presto.util.DateTimeZoneIndex.parseZoneArgument;
 import static com.facebook.presto.util.DateTimeZoneIndex.renderingChronology;
 import static com.facebook.presto.util.DateTimeZoneIndex.unpackChronology;
 import static io.airlift.slice.SliceUtf8.trim;
@@ -130,8 +132,20 @@ public final class TimestampWithTimeZoneOperators
     @SqlType(StandardTypes.DATE)
     public static long castToDate(SqlFunctionProperties properties, @SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long value)
     {
+        return toDate(renderingChronology(properties, value), value);
+    }
+
+    @ScalarFunction("date")
+    @LiteralParameters("x")
+    @SqlType(StandardTypes.DATE)
+    public static long dateInZone(@SqlType(StandardTypes.TIMESTAMP_WITH_TIME_ZONE) long value, @SqlType("varchar(x)") Slice zone)
+    {
+        return toDate(getChronology(parseZoneArgument(zone)), value);
+    }
+
+    private static long toDate(ISOChronology chronology, long value)
+    {
         // round down the current timestamp to days
-        ISOChronology chronology = renderingChronology(properties, value);
         long date = chronology.dayOfYear().roundFloor(unpackMillisUtc(value));
         // date is currently midnight in the rendering timezone
         // convert to UTC
