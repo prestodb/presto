@@ -58,6 +58,7 @@ import com.facebook.presto.spi.security.PrestoPrincipal;
 import com.facebook.presto.spi.security.Privilege;
 import com.facebook.presto.spi.security.RoleGrant;
 import com.facebook.presto.spi.statistics.ComputedStatistics;
+import com.facebook.presto.spi.statistics.PartitionColumnBounds;
 import com.facebook.presto.spi.statistics.TableStatistics;
 import com.facebook.presto.spi.statistics.TableStatisticsMetadata;
 import com.google.common.collect.ImmutableMap;
@@ -164,6 +165,19 @@ public interface Metadata
      * Return statistics for specified table for given columns and filtering constraint.
      */
     TableStatistics getTableStatistics(Session session, TableHandle tableHandle, List<ColumnHandle> columnHandles, Constraint<ColumnHandle> constraint);
+
+    /**
+     * Optionally return exact partition-key extrema directly from the connector without enumerating partitions.
+     */
+    default Optional<Map<ColumnHandle, PartitionColumnBounds>> getPartitionColumnBounds(
+            Session session,
+            TableHandle tableHandle,
+            List<ColumnHandle> columnHandles,
+            Constraint<ColumnHandle> constraint,
+            boolean requireNonEmpty)
+    {
+        return Optional.empty();
+    }
 
     /**
      * Get the names that match the specified table prefix (never null).

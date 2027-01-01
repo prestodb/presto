@@ -25,6 +25,7 @@ import com.facebook.presto.common.type.VarcharType;
 import com.facebook.presto.hive.HiveBucketing.HiveBucketFilter;
 import com.facebook.presto.hive.metastore.Column;
 import com.facebook.presto.hive.metastore.MetastoreContext;
+import com.facebook.presto.hive.metastore.PartitionColumnExtrema;
 import com.facebook.presto.hive.metastore.SemiTransactionalHiveMetastore;
 import com.facebook.presto.hive.metastore.Table;
 import com.facebook.presto.spi.ColumnHandle;
@@ -34,6 +35,7 @@ import com.facebook.presto.spi.Constraint;
 import com.facebook.presto.spi.PrestoException;
 import com.facebook.presto.spi.SchemaTableName;
 import com.facebook.presto.spi.TableNotFoundException;
+import com.facebook.presto.spi.statistics.PartitionColumnBounds;
 import com.google.common.base.Predicates;
 import com.google.common.base.VerifyException;
 import com.google.common.cache.CacheBuilder;
@@ -41,6 +43,7 @@ import com.google.common.cache.CacheLoader;
 import com.google.common.cache.LoadingCache;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import com.google.common.util.concurrent.Futures;
@@ -53,15 +56,19 @@ import org.weakref.jmx.Nested;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import static com.facebook.airlift.concurrent.Threads.daemonThreadsNamed;
@@ -533,6 +540,159 @@ public class HivePartitionManager
         }
         Map<ColumnHandle, NullableValue> values = builder.build();
         return new HivePartition(tableName, partitionNameWithVersion, values);
+    }
+
+    public Optional<Map<ColumnHandle, PartitionColumnBounds>> getPartitionColumnBounds(
+            SemiTransactionalHiveMetastore metastore,
+            MetastoreContext metastoreContext,
+            HiveTableHandle tableHandle,
+            List<ColumnHandle> columnHandles,
+            TupleDomain<ColumnHandle> effectiveConstraint,
+            Predicate<HivePartition> partitionFilter,
+            ConnectorSession session)
+    {
+        return metastore.getTable(metastoreContext, tableHandle)
+                .map(HiveUtil::getPartitionKeyColumnHandles)
+                .filter(partitionColumns -> !partitionColumns.isEmpty())
+                .flatMap(partitionColumns -> resolvePartitionColumnBounds(
+                        metastore,
+                        metastoreContext,
+                        tableHandle,
+                        partitionColumns,
+                        columnHandles,
+                        effectiveConstraint,
+                        partitionFilter,
+                        session));
+    }
+
+    private Optional<Map<ColumnHandle, PartitionColumnBounds>> resolvePartitionColumnBounds(
+            SemiTransactionalHiveMetastore metastore,
+            MetastoreContext metastoreContext,
+            HiveTableHandle tableHandle,
+            List<HiveColumnHandle> partitionColumns,
+            List<ColumnHandle> columnHandles,
+            TupleDomain<ColumnHandle> effectiveConstraint,
+            Predicate<HivePartition> partitionFilter,
+            ConnectorSession session)
+    {
+        Set<HiveColumnHandle> partitionColumnSet = ImmutableSet.copyOf(partitionColumns);
+        if (!columnHandles.stream().allMatch(partitionColumnSet::contains)) {
+            return Optional.empty();
+        }
+        List<HiveColumnHandle> requestedColumns = columnHandles.stream()
+                .map(HiveColumnHandle.class::cast)
+                .collect(toImmutableList());
+
+        if (effectiveConstraint.isNone()) {
+            return Optional.of(nullPartitionColumnBounds(requestedColumns));
+        }
+
+        if (!isPartitionPredicatePushdownSafe(effectiveConstraint, partitionColumnSet)) {
+            return Optional.empty();
+        }
+
+        Map<Column, Domain> partitionPredicates = effectiveConstraint.isAll()
+                ? ImmutableMap.of()
+                : createPartitionPredicates(metastore, session, effectiveConstraint, partitionColumns, assumeCanonicalPartitionKeys);
+
+        List<String> requestedColumnNames = requestedColumns.stream()
+                .map(HiveColumnHandle::getName)
+                .collect(toImmutableList());
+
+        return metastore.getPartitionColumnExtrema(metastoreContext, tableHandle, requestedColumnNames, partitionPredicates)
+                .flatMap(extremaMap -> parsePartitionColumnBounds(
+                        session,
+                        tableHandle.getSchemaTableName(),
+                        partitionColumns,
+                        requestedColumns,
+                        extremaMap,
+                        partitionFilter));
+    }
+
+    private boolean isPartitionPredicatePushdownSafe(TupleDomain<ColumnHandle> effectiveConstraint, Set<HiveColumnHandle> partitionColumnSet)
+    {
+        if (!effectiveConstraint.getDomains().isPresent()) {
+            return true;
+        }
+        return effectiveConstraint.getDomains().get().entrySet().stream()
+                .allMatch(entry -> partitionColumnSet.contains(entry.getKey())
+                        && isCanonicalOrStringDomain((HiveColumnHandle) entry.getKey(), entry.getValue()));
+    }
+
+    private boolean isCanonicalOrStringDomain(HiveColumnHandle partitionColumn, Domain domain)
+    {
+        if (domain.isAll() || assumeCanonicalPartitionKeys) {
+            return true;
+        }
+        Type type = typeManager.getType(partitionColumn.getTypeSignature());
+        return type instanceof VarcharType || type instanceof CharType;
+    }
+
+    private Optional<Map<ColumnHandle, PartitionColumnBounds>> parsePartitionColumnBounds(
+            ConnectorSession session,
+            SchemaTableName schemaTableName,
+            List<HiveColumnHandle> partitionColumns,
+            List<HiveColumnHandle> requestedColumns,
+            Map<String, PartitionColumnExtrema> extremaMap,
+            Predicate<HivePartition> partitionFilter)
+    {
+        if (!requestedColumns.stream().allMatch(column -> extremaMap.containsKey(column.getName()))) {
+            return Optional.empty();
+        }
+
+        List<Type> partitionColumnTypes = partitionColumns.stream()
+                .map(column -> typeManager.getType(column.getTypeSignature()))
+                .collect(toImmutableList());
+
+        Map<PartitionNameWithVersion, Optional<HivePartition>> verifiedPartitions = new HashMap<>();
+        Function<PartitionNameWithVersion, Optional<HivePartition>> partitionResolver = name -> verifiedPartitions.computeIfAbsent(
+                name,
+                key -> Optional.of(parsePartition(session, schemaTableName, key, partitionColumns, partitionColumnTypes))
+                        .filter(partitionFilter));
+
+        Map<ColumnHandle, PartitionColumnBounds> boundsByColumn = requestedColumns.stream()
+                .collect(ImmutableMap.toImmutableMap(
+                        column -> column,
+                        column -> parseColumnBounds(column, extremaMap.get(column.getName()), partitionResolver)));
+        return Optional.of(boundsByColumn);
+    }
+
+    private PartitionColumnBounds parseColumnBounds(
+            HiveColumnHandle column,
+            PartitionColumnExtrema extrema,
+            Function<PartitionNameWithVersion, Optional<HivePartition>> partitionResolver)
+    {
+        Optional<NullableValue> minValue = parseSingleBound(column, extrema.isMinKnown(), extrema.getMinPartition(), partitionResolver);
+        Optional<NullableValue> maxValue = parseSingleBound(column, extrema.isMaxKnown(), extrema.getMaxPartition(), partitionResolver);
+        return PartitionColumnBounds.of(minValue, maxValue);
+    }
+
+    private Optional<NullableValue> parseSingleBound(
+            HiveColumnHandle column,
+            boolean boundKnown,
+            Optional<PartitionNameWithVersion> partitionName,
+            Function<PartitionNameWithVersion, Optional<HivePartition>> partitionResolver)
+    {
+        if (!boundKnown) {
+            return Optional.empty();
+        }
+        if (!partitionName.isPresent()) {
+            return Optional.of(NullableValue.asNull(typeManager.getType(column.getTypeSignature())));
+        }
+
+        return partitionResolver.apply(partitionName.get())
+                .map(validPartition -> validPartition.getKeys().get(column));
+    }
+
+    private Map<ColumnHandle, PartitionColumnBounds> nullPartitionColumnBounds(List<HiveColumnHandle> requestedColumns)
+    {
+        return requestedColumns.stream()
+                .collect(ImmutableMap.toImmutableMap(
+                        column -> column,
+                        column -> {
+                            NullableValue nullValue = NullableValue.asNull(typeManager.getType(column.getTypeSignature()));
+                            return PartitionColumnBounds.of(Optional.of(nullValue), Optional.of(nullValue));
+                        }));
     }
 
     @Managed

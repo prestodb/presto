@@ -392,6 +392,19 @@ public class RecordingHiveMetastore
     }
 
     @Override
+    public Optional<Map<String, PartitionColumnExtrema>> getPartitionColumnExtrema(
+            MetastoreContext metastoreContext,
+            String databaseName,
+            String tableName,
+            List<String> columnNames,
+            Map<Column, Domain> partitionPredicates)
+    {
+        // Recording format does not serialize partition column extrema; fall back to recorded partition listing
+        // so recorded queries remain replayable.
+        return Optional.empty();
+    }
+
+    @Override
     public Map<String, Optional<Partition>> getPartitionsByNames(MetastoreContext metastoreContext, String databaseName, String tableName, List<PartitionNameWithVersion> partitionNameWithVersions)
     {
         return loadValue(
