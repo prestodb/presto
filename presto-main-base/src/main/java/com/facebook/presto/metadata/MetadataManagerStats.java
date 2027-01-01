@@ -42,6 +42,7 @@ public class MetadataManagerStats
     private final AtomicLong getTableMetadataCalls = new AtomicLong();
     private final AtomicLong listTablesCalls = new AtomicLong();
     private final AtomicLong getColumnHandlesCalls = new AtomicLong();
+    private final AtomicLong getPartitionColumnsCalls = new AtomicLong();
     private final AtomicLong getColumnMetadataCalls = new AtomicLong();
     private final AtomicLong toExplainIOConstraintsCalls = new AtomicLong();
     private final AtomicLong listTableColumnsCalls = new AtomicLong();
@@ -158,6 +159,7 @@ public class MetadataManagerStats
     private final TimeStat getTableMetadataTime = new TimeStat(TimeUnit.NANOSECONDS);
     private final TimeStat listTablesTime = new TimeStat(TimeUnit.NANOSECONDS);
     private final TimeStat getColumnHandlesTime = new TimeStat(TimeUnit.NANOSECONDS);
+    private final TimeStat getPartitionColumnsTime = new TimeStat(TimeUnit.NANOSECONDS);
     private final TimeStat getColumnMetadataTime = new TimeStat(TimeUnit.NANOSECONDS);
     private final TimeStat toExplainIOConstraintsTime = new TimeStat(TimeUnit.NANOSECONDS);
     private final TimeStat listTableColumnsTime = new TimeStat(TimeUnit.NANOSECONDS);
@@ -373,6 +375,12 @@ public class MetadataManagerStats
     public long getGetColumnHandlesCalls()
     {
         return getColumnHandlesCalls.get();
+    }
+
+    @Managed
+    public long getGetPartitionColumnsCalls()
+    {
+        return getPartitionColumnsCalls.get();
     }
 
     @Managed
@@ -1089,6 +1097,13 @@ public class MetadataManagerStats
     public TimeStat getGetColumnHandlesTime()
     {
         return getColumnHandlesTime;
+    }
+
+    @Managed
+    @Nested
+    public TimeStat getGetPartitionColumnsTime()
+    {
+        return getPartitionColumnsTime;
     }
 
     @Managed
@@ -1881,6 +1896,12 @@ public class MetadataManagerStats
     {
         getColumnHandlesCalls.incrementAndGet();
         getColumnHandlesTime.add(duration, TimeUnit.NANOSECONDS);
+    }
+
+    public void recordGetPartitionColumnsCall(long duration)
+    {
+        getPartitionColumnsCalls.incrementAndGet();
+        getPartitionColumnsTime.add(duration, TimeUnit.NANOSECONDS);
     }
 
     public void recordGetColumnMetadataCall(long duration)

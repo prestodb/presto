@@ -203,6 +203,12 @@ public abstract class DelegatingMetadataManager
     }
 
     @Override
+    public List<ColumnHandle> getPartitionColumns(Session session, TableHandle tableHandle)
+    {
+        return delegate.getPartitionColumns(session, tableHandle);
+    }
+
+    @Override
     public ColumnMetadata getColumnMetadata(Session session, TableHandle tableHandle, ColumnHandle columnHandle)
     {
         return delegate.getColumnMetadata(session, tableHandle, columnHandle);

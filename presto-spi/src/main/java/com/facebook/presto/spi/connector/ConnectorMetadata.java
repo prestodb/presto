@@ -503,6 +503,16 @@ public interface ConnectorMetadata
     }
 
     /**
+     * Get the columns that an existing table is partitioned by. Two rows that differ in any of these columns must
+     * never be written to the same file. Returns an empty list if the table is not partitioned, or if the connector
+     * does not make this guarantee.
+     */
+    default List<ColumnHandle> getPartitionColumns(ConnectorSession session, ConnectorTableHandle tableHandle)
+    {
+        return emptyList();
+    }
+
+    /**
      * Get the physical layout for a new table.
      */
     default Optional<ConnectorNewTableLayout> getNewTableLayout(ConnectorSession session, ConnectorTableMetadata tableMetadata)

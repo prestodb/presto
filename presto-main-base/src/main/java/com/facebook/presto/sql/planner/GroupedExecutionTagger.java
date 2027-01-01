@@ -65,6 +65,7 @@ import static com.facebook.presto.spi.connector.ConnectorCapabilities.SUPPORTS_R
 import static com.facebook.presto.spi.connector.NotPartitionedPartitionHandle.NOT_PARTITIONED;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkState;
+import static com.google.common.collect.ImmutableMap.toImmutableMap;
 import static com.google.common.collect.MoreCollectors.onlyElement;
 import static java.lang.String.format;
 import static java.util.Objects.requireNonNull;
@@ -323,15 +324,18 @@ class GroupedExecutionTagger
             GroupedExecutionTagger.GroupedExecutionProperties properties,
             Set<VariableReferenceExpression> allowedVars)
     {
-        ImmutableMap.Builder<VariableReferenceExpression, TableScanColumn> filtered = ImmutableMap.builder();
-        for (Map.Entry<VariableReferenceExpression, TableScanColumn> entry : properties.partitionColumns.entrySet()) {
-            if (allowedVars.contains(entry.getKey())) {
-                filtered.put(entry.getKey(), entry.getValue());
-            }
-        }
         return new GroupedExecutionTagger.GroupedExecutionProperties(
                 true, true, properties.capableTableScanNodes, properties.totalLifespans, properties.recoveryEligible,
-                filtered.build(), properties.partitionColumnUnionFind.copy());
+                retainVariables(properties.partitionColumns, allowedVars), properties.partitionColumnUnionFind.copy());
+    }
+
+    private static Map<VariableReferenceExpression, TableScanColumn> retainVariables(
+            Map<VariableReferenceExpression, TableScanColumn> partitionColumns,
+            Set<VariableReferenceExpression> variables)
+    {
+        return partitionColumns.entrySet().stream()
+                .filter(entry -> variables.contains(entry.getKey()))
+                .collect(toImmutableMap(Map.Entry::getKey, Map.Entry::getValue));
     }
 
     @Override
@@ -431,14 +435,41 @@ class GroupedExecutionTagger
         else {
             recoveryEligible = false;
         }
+        Map<VariableReferenceExpression, TableScanColumn> partitionColumns = properties.partitionColumns;
+        if (node.isSingleWriterPerPartitionRequired() && !partitionColumns.isEmpty()) {
+            // Lifespans that differ only in a column the target is not partitioned by would write the same bucket of
+            // the same partition. Bucket file names are unique per query and bucket, so one file would replace the other.
+            partitionColumns = retainVariables(partitionColumns, getTargetPartitionColumns(node, target));
+        }
         return new GroupedExecutionTagger.GroupedExecutionProperties(
                 properties.isCurrentNodeCapable(),
                 properties.isSubTreeUseful(),
                 properties.getCapableTableScanNodes(),
                 properties.getTotalLifespans(),
                 recoveryEligible,
-                properties.partitionColumns,
+                partitionColumns,
                 properties.partitionColumnUnionFind);
+    }
+
+    /**
+     * Returns the written variables that become partition columns of the target table. Returns an empty set for a new
+     * table, because the engine does not know its partition columns.
+     */
+    private Set<VariableReferenceExpression> getTargetPartitionColumns(TableWriterNode node, TableWriterNode.WriterTarget target)
+    {
+        if (!(target instanceof TableWriterNode.InsertReference)) {
+            return ImmutableSet.of();
+        }
+        TableHandle tableHandle = ((TableWriterNode.InsertReference) target).getHandle();
+        Set<ColumnHandle> partitionColumnHandles = ImmutableSet.copyOf(metadata.getPartitionColumns(session, tableHandle));
+        Map<String, ColumnHandle> columnHandles = metadata.getColumnHandles(session, tableHandle);
+        ImmutableSet.Builder<VariableReferenceExpression> partitionColumns = ImmutableSet.builder();
+        for (int i = 0; i < node.getColumns().size(); i++) {
+            if (partitionColumnHandles.contains(columnHandles.get(node.getColumnNames().get(i)))) {
+                partitionColumns.add(node.getColumns().get(i));
+            }
+        }
+        return partitionColumns.build();
     }
 
     @Override
