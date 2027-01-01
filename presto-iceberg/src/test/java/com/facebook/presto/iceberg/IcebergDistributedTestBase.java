@@ -165,6 +165,7 @@ import static com.facebook.presto.iceberg.IcebergQueryRunner.getIcebergDataDirec
 import static com.facebook.presto.iceberg.IcebergSessionProperties.COMPRESSION_CODEC;
 import static com.facebook.presto.iceberg.IcebergSessionProperties.DELETE_AS_JOIN_REWRITE_ENABLED;
 import static com.facebook.presto.iceberg.IcebergSessionProperties.DELETE_AS_JOIN_REWRITE_MAX_DELETE_COLUMNS;
+import static com.facebook.presto.iceberg.IcebergSessionProperties.PARQUET_DEREFERENCE_PUSHDOWN_ENABLED;
 import static com.facebook.presto.iceberg.IcebergSessionProperties.PUSHDOWN_FILTER_ENABLED;
 import static com.facebook.presto.iceberg.IcebergSessionProperties.STATISTIC_SNAPSHOT_RECORD_DIFFERENCE_WEIGHT;
 import static com.facebook.presto.spi.StandardErrorCode.NOT_SUPPORTED;
@@ -2765,6 +2766,38 @@ public abstract class IcebergDistributedTestBase
             assertQuery("SELECT s.a, s.b FROM " + oldSnapshot, "VALUES (10, 20)");
             assertQueryFails("SELECT s.c FROM " + oldSnapshot, ".*cannot be resolved.*");
             assertQueryFails("SELECT s.a_renamed FROM " + oldSnapshot, ".*cannot be resolved.*");
+        }
+        finally {
+            assertQuerySucceeds("DROP TABLE IF EXISTS " + tableName);
+        }
+    }
+
+    @Test
+    public void testReadRenamedNestedFieldParquet()
+    {
+        String tableName = "test_read_renamed_nested_field_parquet";
+        try {
+            assertUpdate("CREATE TABLE " + tableName + " (id INTEGER, s ROW(a INTEGER, b INTEGER)) WITH (\"write.format.default\" = 'PARQUET')");
+            assertUpdate("INSERT INTO " + tableName + " VALUES (1, ROW(10, 20))", 1);
+
+            // Presto's ALTER TABLE only renames top-level columns, so the nested field is renamed
+            // through the Iceberg API. The data file still names the field "a"; Iceberg matches it
+            // to "a_renamed" by field id.
+            loadTable(tableName).updateSchema().renameColumn("s.a", "a_renamed").commit();
+            // A field added after the file was written is not in the file and reads as null.
+            loadTable(tableName).updateSchema().addColumn("s", "c", Types.IntegerType.get()).commit();
+
+            for (boolean dereferencePushdown : ImmutableList.of(true, false)) {
+                Session session = Session.builder(getSession())
+                        .setCatalogSessionProperty(ICEBERG_CATALOG, PARQUET_DEREFERENCE_PUSHDOWN_ENABLED, String.valueOf(dereferencePushdown))
+                        .build();
+                assertQuery(session, "SELECT s.a_renamed, s.b, s.c FROM " + tableName, "VALUES (10, 20, NULL)");
+                assertQuery(session, "SELECT s.c FROM " + tableName, "VALUES NULL");
+                assertQuery(session, "SELECT CAST(s AS JSON) FROM " + tableName, "VALUES '{\"a_renamed\":10,\"b\":20,\"c\":null}'");
+                assertQuery(session, "SELECT s.a_renamed FROM " + tableName, "VALUES 10");
+                assertQuery(session, "SELECT id FROM " + tableName + " WHERE s.a_renamed = 10", "VALUES 1");
+                assertQuery(session, "SELECT s.a_renamed FROM " + tableName + " WHERE s.b = 20", "VALUES 10");
+            }
         }
         finally {
             assertQuerySucceeds("DROP TABLE IF EXISTS " + tableName);

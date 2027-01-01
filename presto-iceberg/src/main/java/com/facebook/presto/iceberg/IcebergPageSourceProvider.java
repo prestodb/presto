@@ -111,6 +111,7 @@ import org.apache.parquet.hadoop.metadata.ParquetMetadata;
 import org.apache.parquet.internal.filter2.columnindex.ColumnIndexStore;
 import org.apache.parquet.io.ColumnIO;
 import org.apache.parquet.io.MessageColumnIO;
+import org.apache.parquet.schema.GroupType;
 import org.apache.parquet.schema.MessageType;
 import org.joda.time.DateTimeZone;
 import org.roaringbitmap.longlong.LongBitmapDataProvider;
@@ -263,7 +264,8 @@ public class IcebergPageSourceProvider
             List<IcebergColumnHandle> regularColumns,
             TupleDomain<IcebergColumnHandle> effectivePredicate,
             FileFormatDataSourceStats fileFormatDataSourceStats,
-            ParquetMetadataSource parquetMetadataSource)
+            ParquetMetadataSource parquetMetadataSource,
+            Optional<Schema> tableSchema)
     {
         AggregatedMemoryContext systemMemoryContext = newSimpleAggregatedMemoryContext();
 
@@ -306,7 +308,7 @@ public class IcebergPageSourceProvider
                     .collect(toImmutableMap(field -> field.getId().intValue(), Function.identity()));
 
             Optional<MessageType> messageType = regularColumns.stream()
-                    .map(column -> getColumnType(parquetIdToField, fileSchema, column))
+                    .map(column -> getColumnType(parquetIdToField, fileSchema, column, tableSchema))
                     .filter(Optional::isPresent)
                     .map(Optional::get)
                     .map(type -> new MessageType(fileSchema.getName(), type))
@@ -376,11 +378,8 @@ public class IcebergPageSourceProvider
 
                 if (column.getColumnType() == IcebergColumnHandle.ColumnType.SYNTHESIZED &&
                         !column.isUpdateRowIdColumn() && !column.isMergeTargetTableRowIdColumn()) {
-                    Subfield pushedDownSubfield = getPushedDownSubfield(column);
-                    List<String> nestedColumnPath = nestedColumnPath(pushedDownSubfield).stream()
-                            .map(AvroSchemaUtil::makeCompatibleName)
-                            .collect(Collectors.toList());
-                    Optional<ColumnIO> columnIO = findNestedColumnIO(lookupColumnByName(messageColumnIO, AvroSchemaUtil.makeCompatibleName(pushedDownSubfield.getRootName())), nestedColumnPath);
+                    Optional<ColumnIO> columnIO = getFileSubfieldPath(parquetIdToField, getPushedDownSubfield(column), tableSchema)
+                            .flatMap(filePath -> findNestedColumnIO(lookupColumnByName(messageColumnIO, filePath.get(0)), filePath.subList(1, filePath.size())));
                     if (columnIO.isPresent()) {
                         internalFields.add(constructField(prestoType, columnIO.get()));
                     }
@@ -391,7 +390,7 @@ public class IcebergPageSourceProvider
                     }
                 }
                 else {
-                    Optional<org.apache.parquet.schema.Type> parquetField = getColumnType(parquetIdToField, fileSchema, column);
+                    Optional<org.apache.parquet.schema.Type> parquetField = getColumnType(parquetIdToField, fileSchema, column, tableSchema);
                     if (!parquetField.isPresent()) {
                         internalFields.add(Optional.empty());
                         getInitialDefaultValue(column)
@@ -404,7 +403,7 @@ public class IcebergPageSourceProvider
                         // We do NOT derive the type from the Parquet schema here because doing so
                         // would produce the old file schema for schema-evolved tables and cause a
                         // "field N has unexpected position count" error when new fields were added.
-                        Type parquetCompatibleType = encodeFieldNamesForParquet(column.getType());
+                        Type parquetCompatibleType = getParquetCompatibleType(column, parquetField.get(), parquetIdToField, tableSchema);
                         ColumnIO fieldColumnIO = lookupColumnByName(messageColumnIO, AvroSchemaUtil.makeCompatibleName(parquetField.get().getName()));
                         internalFields.add(constructField(parquetCompatibleType, fieldColumnIO));
                     }
@@ -453,14 +452,12 @@ public class IcebergPageSourceProvider
     public static Optional<org.apache.parquet.schema.Type> getColumnType(
             Map<Integer, org.apache.parquet.schema.Type> parquetIdToField,
             MessageType messageType,
-            IcebergColumnHandle column)
+            IcebergColumnHandle column,
+            Optional<Schema> tableSchema)
     {
         if (isPushedDownSubfield(column)) {
-            Subfield pushedDownSubfield = getPushedDownSubfield(column);
-            List<String> encodedPath = nestedColumnPath(pushedDownSubfield).stream()
-                    .map(AvroSchemaUtil::makeCompatibleName)
-                    .collect(Collectors.toList());
-            return getSubfieldType(messageType, AvroSchemaUtil.makeCompatibleName(pushedDownSubfield.getRootName()), encodedPath);
+            return getFileSubfieldPath(parquetIdToField, getPushedDownSubfield(column), tableSchema)
+                    .flatMap(path -> getSubfieldType(messageType, path.get(0), path.subList(1, path.size())));
         }
 
         if (parquetIdToField.isEmpty()) {
@@ -468,6 +465,62 @@ public class IcebergPageSourceProvider
             return Optional.ofNullable(getParquetTypeByName(column.getName(), messageType));
         }
         return Optional.ofNullable(parquetIdToField.get(column.getId()));
+    }
+
+    /**
+     * Returns the names that the root column and the nested fields of a pushed down subfield have
+     * in the Parquet file, or empty if the file does not have the subfield.
+     *
+     * <p>Iceberg matches columns by field id, so a nested field renamed after the file was written
+     * keeps its old name in the file. The names are matched by field id when the file has field ids
+     * and the table schema is known, and by name otherwise (for example for a migrated table).
+     */
+    private static Optional<List<String>> getFileSubfieldPath(
+            Map<Integer, org.apache.parquet.schema.Type> parquetIdToField,
+            Subfield subfield,
+            Optional<Schema> tableSchema)
+    {
+        List<String> nestedPath = nestedColumnPath(subfield);
+        if (parquetIdToField.isEmpty() || !tableSchema.isPresent()) {
+            return Optional.of(ImmutableList.<String>builder()
+                    .add(AvroSchemaUtil.makeCompatibleName(subfield.getRootName()))
+                    .addAll(nestedPath.stream().map(AvroSchemaUtil::makeCompatibleName).iterator())
+                    .build());
+        }
+
+        Types.NestedField field = tableSchema.get().asStruct().caseInsensitiveField(subfield.getRootName());
+        if (field == null) {
+            return Optional.empty();
+        }
+        org.apache.parquet.schema.Type fileField = parquetIdToField.get(field.fieldId());
+        ImmutableList.Builder<String> path = ImmutableList.builder();
+        for (int i = 0; ; i++) {
+            if (fileField == null) {
+                return Optional.empty();
+            }
+            path.add(fileField.getName());
+            if (i == nestedPath.size()) {
+                return Optional.of(path.build());
+            }
+            if (!field.type().isStructType() || fileField.isPrimitive()) {
+                return Optional.empty();
+            }
+            field = field.type().asStructType().caseInsensitiveField(nestedPath.get(i));
+            if (field == null) {
+                return Optional.empty();
+            }
+            fileField = findFieldById(fileField.asGroupType(), field.fieldId());
+        }
+    }
+
+    private static org.apache.parquet.schema.Type findFieldById(GroupType groupType, int fieldId)
+    {
+        for (org.apache.parquet.schema.Type field : groupType.getFields()) {
+            if (field.getId() != null && field.getId().intValue() == fieldId) {
+                return field;
+            }
+        }
+        return null;
     }
 
     private static TupleDomain<ColumnDescriptor> getParquetTupleDomain(Map<List<String>, RichColumnDescriptor> descriptorsByPath, TupleDomain<IcebergColumnHandle> effectivePredicate)
@@ -920,7 +973,8 @@ public class IcebergPageSourceProvider
                         split.getFileFormat(),
                         columnList,
                         icebergLayout.getValidPredicate(),
-                        splitContext.isCacheable());
+                        splitContext.isCacheable(),
+                        Optional.of(tableSchema));
 
         IcebergPartitionInsertingPageSource partitionInsertingPageSource = new IcebergPartitionInsertingPageSource(
                 delegateColumns,
@@ -1125,7 +1179,8 @@ public class IcebergPageSourceProvider
                 delete.format(),
                 columns,
                 tupleDomain,
-                false)
+                false,
+                Optional.empty())
                 .getDelegate();
     }
 
@@ -1138,7 +1193,8 @@ public class IcebergPageSourceProvider
             FileFormat fileFormat,
             List<IcebergColumnHandle> dataColumns,
             TupleDomain<IcebergColumnHandle> predicate,
-            boolean isCacheable)
+            boolean isCacheable,
+            Optional<Schema> tableSchema)
     {
         validateGeospatialRead(dataColumns, fileFormat);
         switch (fileFormat) {
@@ -1153,7 +1209,8 @@ public class IcebergPageSourceProvider
                         dataColumns,
                         predicate,
                         fileFormatDataSourceStats,
-                        parquetMetadataSource);
+                        parquetMetadataSource,
+                        tableSchema);
             case ORC:
                 OrcReaderOptions readerOptions = OrcReaderOptions.builder()
                         .withMaxMergeDistance(getOrcMaxMergeDistance(session))
@@ -1228,6 +1285,57 @@ public class IcebergPageSourceProvider
                     mapType.getKeyBlockHashCode());
         }
         return type;
+    }
+
+    /**
+     * Returns the type to read {@code column} from the Parquet file with. Iceberg matches the fields of a
+     * struct by field id, so a ROW field renamed after the file was written is given the name it has in
+     * the file. Without field ids to match by (for example for a migrated table), the names are encoded
+     * with {@link #encodeFieldNamesForParquet}.
+     */
+    private static Type getParquetCompatibleType(
+            IcebergColumnHandle column,
+            org.apache.parquet.schema.Type fileType,
+            Map<Integer, org.apache.parquet.schema.Type> parquetIdToField,
+            Optional<Schema> tableSchema)
+    {
+        if (parquetIdToField.isEmpty() || !tableSchema.isPresent()) {
+            return encodeFieldNamesForParquet(column.getType());
+        }
+        Types.NestedField icebergField = tableSchema.get().findField(column.getId());
+        if (icebergField == null) {
+            return encodeFieldNamesForParquet(column.getType());
+        }
+        return useFileFieldNames(column.getType(), icebergField.type(), fileType);
+    }
+
+    private static Type useFileFieldNames(Type type, org.apache.iceberg.types.Type icebergType, org.apache.parquet.schema.Type fileType)
+    {
+        if (!(type instanceof RowType) || !icebergType.isStructType() || fileType.isPrimitive()) {
+            // Structs inside arrays and maps are still matched by name.
+            return encodeFieldNamesForParquet(type);
+        }
+        GroupType fileGroup = fileType.asGroupType();
+        if (fileGroup.getFields().stream().allMatch(field -> field.getId() == null)) {
+            return encodeFieldNamesForParquet(type);
+        }
+        Types.StructType struct = icebergType.asStructType();
+        List<RowType.Field> rowFields = ((RowType) type).getFields();
+        ImmutableList.Builder<RowType.Field> fields = ImmutableList.builder();
+        for (int i = 0; i < rowFields.size(); i++) {
+            RowType.Field field = rowFields.get(i);
+            Types.NestedField icebergField = field.getName().map(struct::caseInsensitiveField).orElse(null);
+            org.apache.parquet.schema.Type fileField = icebergField == null ? null : findFieldById(fileGroup, icebergField.fieldId());
+            if (fileField == null) {
+                // The file does not have this field. Give it a name that matches no field in the file,
+                // so that it is read as null.
+                fields.add(RowType.field("\0missing" + i, field.getType(), true));
+            }
+            else {
+                fields.add(RowType.field(fileField.getName(), useFileFieldNames(field.getType(), icebergField.type(), fileField), true));
+            }
+        }
+        return RowType.from(fields.build());
     }
 
     private static Optional<Object> getInitialDefaultValue(IcebergColumnHandle column)
