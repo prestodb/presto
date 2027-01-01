@@ -26,9 +26,10 @@ namespace facebook::presto::expression {
 
 namespace {
 
-static const velox::expression::MakeFailExpr kMakeFailExpr =
+static const velox::expression::MakeTaggedFailExpr kMakeFailExpr =
     [](const std::string& error,
-       const velox::TypePtr& type) -> velox::core::TypedExprPtr {
+       const velox::TypePtr& type,
+       std::string_view tag) -> velox::core::TypedExprPtr {
   return std::make_shared<velox::core::CastTypedExpr>(
       type,
       std::vector<velox::core::TypedExprPtr>{
@@ -36,11 +37,13 @@ static const velox::expression::MakeFailExpr kMakeFailExpr =
               velox::UNKNOWN(),
               std::vector<velox::core::TypedExprPtr>{
                   std::make_shared<velox::core::ConstantTypedExpr>(
-                      velox::VARCHAR(), error)},
+                      velox::VARCHAR(), error, std::string(tag))},
               fmt::format(
                   "{}fail",
-                  SystemConfig::instance()->prestoDefaultNamespacePrefix()))},
-      false);
+                  SystemConfig::instance()->prestoDefaultNamespacePrefix()),
+              std::string(tag))},
+      false,
+      std::string(tag));
 };
 
 // Tries to evaluate `expr`, irrespective of its determinism, to a constant
