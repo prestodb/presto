@@ -219,6 +219,16 @@ scan can skip rows whose keys cannot match. ``0`` disables the push-down. Overri
 the worker configuration property ``join.hash-probe-bloom-filter-pushdown-max-size``
 for the query.
 
+``native_hash_probe_string_dynamic_filter_pushdown_enabled``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``boolean``
+* **Default value:** ``false``
+
+Native Execution only. Whether a hash join pushes a dynamic filter on ``VARCHAR`` and
+``VARBINARY`` build-side keys down to the probe-side table scan, so the scan can skip
+rows whose keys cannot match. Dynamic filters on integer keys are always pushed down.
+
 ``native_max_spill_bytes``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
 
