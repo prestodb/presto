@@ -872,9 +872,38 @@ Using a single map column::
      {"cat":2,"bird":0,"dog":1} | dog  | 1 
      {"cat":2,"bird":0,"dog":1} | cat  | 2 
      {"cat":2,"bird":0,"dog":1} | bird | 0 
-     {"cat":5,"dog":4}          | dog  | 4 
-     {"cat":5,"dog":4}          | cat  | 5 
+     {"cat":5,"dog":4}          | dog  | 4
+     {"cat":5,"dog":4}          | cat  | 5
     (5 rows)
+
+``CROSS JOIN UNNEST`` produces no rows for a left row whose arguments are all
+empty or ``NULL``, so that row disappears from the result. Use
+``LEFT JOIN UNNEST ... ON TRUE`` to keep it. The row is returned once, with
+``NULL`` in the unnested columns and in the ordinality column::
+
+    SELECT customer, item, n
+    FROM (
+      VALUES
+        ('alice', ARRAY['pen', 'ink']),
+        ('bob', ARRAY[]),
+        ('carol', NULL)
+    ) AS x (customer, items)
+    LEFT JOIN UNNEST(items) WITH ORDINALITY AS t (item, n) ON TRUE;
+
+.. code-block:: none
+
+     customer | item |  n
+    ----------+------+------
+     alice    | pen  |    1
+     alice    | ink  |    2
+     bob      | NULL | NULL
+     carol    | NULL | NULL
+    (4 rows)
+
+``ON TRUE`` is the only join condition supported with ``UNNEST``. Because every
+unnested row comes from a row on the left side, ``INNER JOIN UNNEST ... ON TRUE``
+and ``RIGHT JOIN UNNEST ... ON TRUE`` behave like ``CROSS JOIN UNNEST``, and
+``FULL JOIN UNNEST ... ON TRUE`` behaves like ``LEFT JOIN UNNEST ... ON TRUE``.
 
 
 Joins

@@ -2223,6 +2223,12 @@ public class TestAnalyzer
         assertHasWarning(analyzeWithWarnings("select * FROM t1 LEFT JOIN t10 ON t10.a = t10.b.x.z"),
                 PERFORMANCE_WARNING, "line 1:41: JOIN ON condition(s) do not reference the joined table 't10' and other tables in the same expression that can cause " +
                         "performance issues as it may lead to a cross join with filter");
+        // UNNEST ... ON TRUE expands each left row and is not a cross join with a filter
+        assertNoWarning(analyzeWithWarnings("select * FROM t1 LEFT JOIN UNNEST(ARRAY[t1.a]) u(x) ON TRUE"));
+        assertNoWarning(analyzeWithWarnings("select * FROM t1 INNER JOIN UNNEST(ARRAY[t1.a, t1.b]) u(x) ON TRUE"));
+        assertHasWarning(analyzeWithWarnings("select * FROM t1 LEFT JOIN t2 ON TRUE"),
+                PERFORMANCE_WARNING, "line 1:34: JOIN ON condition(s) do not reference the joined table 't2' and other tables in the same expression that can cause " +
+                        "performance issues as it may lead to a cross join with filter");
     }
 
     @Test
