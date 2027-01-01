@@ -378,6 +378,7 @@ public class FeaturesConfig
     private int remoteFunctionFixedParallelismTaskCount = 10;
 
     private boolean builtInSidecarFunctionsEnabled;
+    private boolean nativeTableFunctionsEnabled;
     private String tryFunctionCatchableErrors = "";
 
     public enum PartitioningPrecisionStrategy
@@ -3955,6 +3956,19 @@ public class FeaturesConfig
     public boolean isBuiltInSidecarFunctionsEnabled()
     {
         return this.builtInSidecarFunctionsEnabled;
+    }
+
+    @Config("native-table-functions-enabled")
+    @ConfigDescription("Load table functions from the native workers, replacing the Java system table functions. Requires the native TVF plugin.")
+    public FeaturesConfig setNativeTableFunctionsEnabled(boolean nativeTableFunctionsEnabled)
+    {
+        this.nativeTableFunctionsEnabled = nativeTableFunctionsEnabled;
+        return this;
+    }
+
+    public boolean isNativeTableFunctionsEnabled()
+    {
+        return nativeTableFunctionsEnabled;
     }
 
     public String getRemoteFunctionNamesForFixedParallelism()

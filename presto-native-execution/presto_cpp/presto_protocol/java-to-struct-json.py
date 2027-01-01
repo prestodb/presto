@@ -41,7 +41,7 @@ IGNORED_TYPES = {
 language = {
     "cpp": {
         "TypeMap": {
-            r"([ ,<])(ColumnHandle|PlanNode|RowExpression|ConnectorDeleteTableHandle)([ ,>])": r"\1std::shared_ptr<\2>\3",
+            r"([ ,<])(ColumnHandle|PlanNode|RowExpression|ConnectorDeleteTableHandle|ArgumentSpecification|Argument)([ ,>])": r"\1std::shared_ptr<\2>\3",
             r"Optional<int\[\]>": "Optional<List<int>>",
             r"Optional<byte\[\]>": "Optional<List<byte>>",
             r"int\[\]": "List<int>",
@@ -54,6 +54,7 @@ language = {
             r"Set<(.*)>": r"List<\1>",
             r"Optional<(.*)>": {"replace": r"\1", "flag": {"optional": True}},
             r"ExchangeNode.Type": "ExchangeNodeType",
+            r"RowType.Field": "Field",
         }
     },
     "pb": {

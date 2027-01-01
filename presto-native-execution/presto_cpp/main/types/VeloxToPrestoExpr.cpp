@@ -33,26 +33,6 @@ namespace {
 
 constexpr char const* kSpecial = "special";
 
-protocol::TypeSignature getTypeSignature(const velox::TypePtr& type) {
-  std::string signature = type->toString();
-  if (type->isPrimitiveType()) {
-    boost::algorithm::to_lower(signature);
-  } else {
-    // `Type::toString()` API in Velox returns a capitalized string, which could
-    // contain extraneous characters like `""`, `:` for certain types like ROW.
-    // This string should be converted to lower case and modified to get a valid
-    // protocol::TypeSignature. Eg: for type `ROW(a BIGINT, b VARCHAR)`, Velox
-    // `Type::toString()` API returns the string `ROW<a:BIGINT, b:VARCHAR>`. The
-    // corresponding protocol::TypeSignature is `row(a bigint, b varchar)`.
-    boost::algorithm::erase_all(signature, "\"\"");
-    boost::algorithm::replace_all(signature, ":", " ");
-    boost::algorithm::replace_all(signature, "<", "(");
-    boost::algorithm::replace_all(signature, ">", ")");
-    boost::algorithm::to_lower(signature);
-  }
-  return signature;
-}
-
 VariableReferenceExpressionPtr getVariableReferenceExpression(
     const velox::core::FieldAccessTypedExpr* field) {
   constexpr char const* kVariable = "variable";
@@ -196,6 +176,26 @@ void collectFreeFieldAccesses(
   collectFreeFieldAccesses(expr, boundNames, freeFields, visitedFreeFieldNames);
 }
 } // namespace
+
+protocol::TypeSignature getTypeSignature(const velox::TypePtr& type) {
+  std::string signature = type->toString();
+  if (type->isPrimitiveType()) {
+    boost::algorithm::to_lower(signature);
+  } else {
+    // `Type::toString()` API in Velox returns a capitalized string, which could
+    // contain extraneous characters like `""`, `:` for certain types like ROW.
+    // This string should be converted to lower case and modified to get a valid
+    // protocol::TypeSignature. Eg: for type `ROW(a BIGINT, b VARCHAR)`, Velox
+    // `Type::toString()` API returns the string `ROW<a:BIGINT, b:VARCHAR>`. The
+    // corresponding protocol::TypeSignature is `row(a bigint, b varchar)`.
+    boost::algorithm::erase_all(signature, "\"\"");
+    boost::algorithm::replace_all(signature, ":", " ");
+    boost::algorithm::replace_all(signature, "<", "(");
+    boost::algorithm::replace_all(signature, ">", ")");
+    boost::algorithm::to_lower(signature);
+  }
+  return signature;
+}
 
 std::string VeloxToPrestoExprConverter::getValueBlock(
     const velox::VectorPtr& vector) const {

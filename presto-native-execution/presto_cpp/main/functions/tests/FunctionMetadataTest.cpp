@@ -18,7 +18,12 @@
 #include "presto_cpp/main/common/tests/test_json.h"
 #include "presto_cpp/main/functions/FunctionMetadata.h"
 #include "presto_cpp/main/functions/ScalarFunctionRegistration.h"
+#include "presto_cpp/main/tvf/spi/ScalarArgument.h"
+#include "presto_cpp/main/tvf/spi/TableFunction.h"
+#include "presto_cpp/main/types/VeloxToPrestoExpr.h"
 #include "presto_cpp/main/types/tests/TestUtils.h"
+#include "velox/common/base/tests/GTestUtils.h"
+#include "velox/core/Expressions.h"
 #include "velox/expression/VectorFunction.h"
 #include "velox/expression/rpc/AsyncRPCFunctionRegistry.h"
 #include "velox/functions/Macros.h"
@@ -26,6 +31,7 @@
 #include "velox/functions/prestosql/aggregates/RegisterAggregateFunctions.h"
 #include "velox/functions/prestosql/registration/RegistrationFunctions.h"
 #include "velox/functions/prestosql/window/WindowFunctionsRegistration.h"
+#include "velox/serializers/PrestoSerializer.h"
 
 using namespace facebook::velox;
 using namespace facebook::presto;
@@ -340,4 +346,421 @@ TEST_F(FunctionMetadataTest, nonExistentCatalog) {
   // When no functions match, it returns a null JSON value or empty object
   // The default json() constructor creates a null value
   ASSERT_TRUE(metadata.is_null() || (metadata.is_object() && metadata.empty()));
+}
+
+// Types sent to the coordinator must be Presto type signatures. Velox
+// Type::toString() prints ROW<a:BIGINT>, which the coordinator cannot parse.
+TEST_F(FunctionMetadataTest, tableFunctionComplexTypeSignatures) {
+  const auto rowType = ROW({"a", "b"}, {BIGINT(), VARCHAR()});
+  const auto arrayOfRowType = ARRAY(ROW({"c"}, {DOUBLE()}));
+
+  tvf::TableArgumentSpecList arguments;
+  arguments.push_back(
+      std::make_shared<tvf::ScalarArgumentSpecification>(
+          "ROW_ARG", rowType, /*required=*/true));
+  auto returnSpec =
+      std::make_shared<tvf::DescribedTableReturnTypeSpecification>(
+          std::make_shared<const tvf::Descriptor>(
+              std::vector<std::string>{"r", "s"},
+              std::vector<TypePtr>{rowType, arrayOfRowType}));
+  const std::string name = "presto.default.row_type_signature_tvf";
+  tvf::registerTableFunction(
+      name, arguments, returnSpec, [](const auto&) { return nullptr; });
+
+  const auto metadata = getTableValuedFunctionsMetadata();
+  ASSERT_TRUE(metadata.contains("row_type_signature_tvf"));
+  const auto text = metadata["row_type_signature_tvf"].dump();
+
+  // Scalar argument type.
+  EXPECT_NE(
+      text.find("\"type\":\"row(a bigint,b varchar)\""), std::string::npos)
+      << text;
+  // Described return type fields, including a nested complex type.
+  EXPECT_NE(text.find("row(a bigint,b varchar)"), std::string::npos) << text;
+  EXPECT_NE(text.find("array(row(c double))"), std::string::npos) << text;
+  EXPECT_EQ(text.find("ROW<"), std::string::npos) << text;
+  EXPECT_EQ(text.find("ARRAY<"), std::string::npos) << text;
+}
+
+namespace {
+
+// Records what a native TVF's analyze() receives for its scalar arguments.
+struct SeenScalarArgs {
+  std::unordered_map<std::string, TypePtr> types;
+  std::unordered_map<std::string, vector_size_t> sizes;
+  std::unordered_map<std::string, VectorPtr> values;
+};
+
+SeenScalarArgs& seenScalarArgs() {
+  static SeenScalarArgs seen;
+  return seen;
+}
+
+class ScalarArgProbeHandle : public tvf::TableFunctionHandle {
+ public:
+  std::string_view name() const override {
+    return "ScalarArgProbeHandle";
+  }
+
+  folly::dynamic serialize() const override {
+    folly::dynamic obj = folly::dynamic::object;
+    obj["name"] = "ScalarArgProbeHandle";
+    return obj;
+  }
+};
+
+} // namespace
+
+// The type that analyze() sees for a scalar argument must be the declared
+// logical type, not one inferred from the constant's physical type.
+TEST_F(FunctionMetadataTest, tableFunctionScalarArgumentTypes) {
+  memory::MemoryManager::testingSetInstance(memory::MemoryManager::Options{});
+  auto pool = memory::MemoryManager::getInstance()->addLeafPool();
+
+  const auto decimalType = DECIMAL(5, 2);
+  tvf::TableArgumentSpecList arguments;
+  arguments.push_back(
+      std::make_shared<tvf::ScalarArgumentSpecification>(
+          "D", DATE(), /*required=*/true));
+  arguments.push_back(
+      std::make_shared<tvf::ScalarArgumentSpecification>(
+          "N", decimalType, /*required=*/true));
+  const std::string name = "presto.default.scalar_arg_probe";
+  tvf::registerTableFunction(
+      name,
+      arguments,
+      std::make_shared<tvf::GenericTableReturnTypeSpecification>(),
+      [](const std::unordered_map<std::string, std::shared_ptr<tvf::Argument>>&
+             args) {
+        auto& seen = seenScalarArgs();
+        for (const auto& [argName, arg] : args) {
+          auto scalar = std::dynamic_pointer_cast<tvf::ScalarArgument>(arg);
+          seen.types[argName] = scalar->rowType();
+          seen.sizes[argName] = scalar->value()->size();
+          seen.values[argName] = scalar->value();
+        }
+        auto analysis = std::make_unique<tvf::TableFunctionAnalysis>();
+        analysis->tableFunctionHandle_ =
+            std::make_shared<ScalarArgProbeHandle>();
+        return analysis;
+      });
+
+  expression::VeloxToPrestoExprConverter converter(pool.get());
+  auto makeScalar = [&](const TypePtr& type, const variant& value) {
+    auto expr = converter.getRowExpression(
+        std::make_shared<core::ConstantTypedExpr>(type, value));
+    auto constant =
+        std::dynamic_pointer_cast<protocol::ConstantExpression>(expr);
+    auto argument = std::make_shared<protocol::ScalarArgument>();
+    argument->nullableValue.serializable.type =
+        expression::getTypeSignature(type);
+    argument->nullableValue.serializable.block.data = constant->valueBlock.data;
+    return argument;
+  };
+
+  protocol::ConnectorTableMetadata metadata;
+  metadata.functionName = name;
+  // 2020-01-01 is day 18262, and the unscaled value of 1.50 is 150.
+  metadata.arguments["D"] = makeScalar(DATE(), variant(int32_t{18262}));
+  metadata.arguments["N"] = makeScalar(decimalType, variant(int64_t{150}));
+
+  json metadataJson;
+  protocol::to_json(metadataJson, metadata);
+  getAnalyzedTableValueFunction(metadataJson.dump(), pool.get());
+
+  const auto& seen = seenScalarArgs();
+  ASSERT_TRUE(seen.types.at("D")->equivalent(*DATE()));
+  ASSERT_TRUE(seen.types.at("N")->equivalent(*decimalType));
+  // The argument is a single constant, regardless of the size of its block.
+  EXPECT_EQ(seen.sizes.at("D"), 1);
+  EXPECT_EQ(seen.sizes.at("N"), 1);
+  EXPECT_EQ(
+      seen.values.at("D")->as<ConstantVector<int32_t>>()->valueAt(0), 18262);
+  EXPECT_EQ(
+      seen.values.at("N")->as<ConstantVector<int64_t>>()->valueAt(0), 150);
+}
+
+// analyze() may return null, or an analysis without a table function handle.
+// Either must surface as a user error, not dereference a null pointer.
+TEST_F(FunctionMetadataTest, tableFunctionNullAnalysisOrHandle) {
+  memory::MemoryManager::testingSetInstance(memory::MemoryManager::Options{});
+  auto pool = memory::MemoryManager::getInstance()->addLeafPool();
+
+  auto analyzeJson = [&](const std::string& name) {
+    protocol::ConnectorTableMetadata metadata;
+    metadata.functionName = name;
+    json metadataJson;
+    protocol::to_json(metadataJson, metadata);
+    return metadataJson.dump();
+  };
+
+  const std::string nullAnalysis = "presto.default.null_analysis_tvf";
+  tvf::registerTableFunction(
+      nullAnalysis,
+      {},
+      std::make_shared<tvf::GenericTableReturnTypeSpecification>(),
+      [](const auto&) { return nullptr; });
+  VELOX_ASSERT_USER_THROW(
+      getAnalyzedTableValueFunction(analyzeJson(nullAnalysis), pool.get()),
+      "analyze() returned no analysis");
+
+  const std::string nullHandle = "presto.default.null_handle_tvf";
+  tvf::registerTableFunction(
+      nullHandle,
+      {},
+      std::make_shared<tvf::GenericTableReturnTypeSpecification>(),
+      [](const auto&) {
+        return std::make_unique<tvf::TableFunctionAnalysis>();
+      });
+  VELOX_ASSERT_USER_THROW(
+      getAnalyzedTableValueFunction(analyzeJson(nullHandle), pool.get()),
+      "analyze() returned no table function handle");
+}
+
+namespace {
+struct SeenTableKeys {
+  std::vector<std::string> partitionKeys;
+  std::vector<std::string> sortingKeys;
+};
+
+SeenTableKeys& seenTableKeys() {
+  static SeenTableKeys seen;
+  return seen;
+}
+} // namespace
+
+// PARTITION BY and ORDER BY of a table argument must reach analyze().
+TEST_F(FunctionMetadataTest, tableFunctionPartitionAndOrderKeys) {
+  memory::MemoryManager::testingSetInstance(memory::MemoryManager::Options{});
+  auto pool = memory::MemoryManager::getInstance()->addLeafPool();
+
+  tvf::TableArgumentSpecList arguments;
+  arguments.push_back(
+      std::make_shared<tvf::TableArgumentSpecification>(
+          "INPUT",
+          /*rowSemantics=*/false,
+          /*pruneWhenEmpty=*/false,
+          /*passThroughColumns=*/false));
+  const std::string name = "presto.default.table_keys_probe";
+  tvf::registerTableFunction(
+      name,
+      arguments,
+      std::make_shared<tvf::GenericTableReturnTypeSpecification>(),
+      [](const std::unordered_map<std::string, std::shared_ptr<tvf::Argument>>&
+             args) {
+        auto table =
+            std::dynamic_pointer_cast<tvf::TableArgument>(args.at("INPUT"));
+        auto& seen = seenTableKeys();
+        seen.partitionKeys.clear();
+        seen.sortingKeys.clear();
+        for (const auto& key : table->partitionKeys()) {
+          seen.partitionKeys.push_back(key->name());
+        }
+        for (const auto& key : table->sortingKeys()) {
+          seen.sortingKeys.push_back(key->name());
+        }
+        auto analysis = std::make_unique<tvf::TableFunctionAnalysis>();
+        analysis->tableFunctionHandle_ =
+            std::make_shared<ScalarArgProbeHandle>();
+        return analysis;
+      });
+
+  auto makeTable = [&](std::vector<std::string> partitionBy,
+                       std::vector<std::string> orderBy) {
+    auto argument = std::make_shared<protocol::TableArgument>();
+    for (const auto& [fieldName, type] :
+         {std::pair<std::string, std::string>{"a", "bigint"},
+          {"B", "varchar"}}) {
+      protocol::Field field;
+      field.name = std::make_shared<std::string>(fieldName);
+      field.type = std::make_shared<std::string>(type);
+      argument->fields.push_back(field);
+    }
+    argument->partitionBy = std::move(partitionBy);
+    argument->orderBy = std::move(orderBy);
+    return argument;
+  };
+  auto analyze = [&](std::shared_ptr<protocol::TableArgument> argument) {
+    protocol::ConnectorTableMetadata metadata;
+    metadata.functionName = name;
+    metadata.arguments["INPUT"] = argument;
+    json metadataJson;
+    protocol::to_json(metadataJson, metadata);
+    getAnalyzedTableValueFunction(metadataJson.dump(), pool.get());
+  };
+
+  analyze(makeTable({"a"}, {"\"B\""}));
+  EXPECT_EQ(seenTableKeys().partitionKeys, std::vector<std::string>{"a"});
+  EXPECT_EQ(seenTableKeys().sortingKeys, std::vector<std::string>{"b"});
+
+  analyze(makeTable({}, {}));
+  EXPECT_TRUE(seenTableKeys().partitionKeys.empty());
+  EXPECT_TRUE(seenTableKeys().sortingKeys.empty());
+
+  VELOX_ASSERT_USER_THROW(
+      analyze(makeTable({"missing"}, {})),
+      "PARTITION BY column missing is not a column of the table argument");
+}
+
+namespace {
+struct SeenDescriptor {
+  std::vector<std::string> names;
+  std::vector<TypePtr> types;
+};
+
+SeenDescriptor& seenDescriptor() {
+  static SeenDescriptor seen;
+  return seen;
+}
+} // namespace
+
+// A partly typed DESCRIPTOR(a bigint, b) must reach analyze() as a descriptor
+// with types, instead of tripping an internal check on the name/type counts.
+TEST_F(FunctionMetadataTest, tableFunctionPartlyTypedDescriptor) {
+  memory::MemoryManager::testingSetInstance(memory::MemoryManager::Options{});
+  auto pool = memory::MemoryManager::getInstance()->addLeafPool();
+
+  tvf::TableArgumentSpecList arguments;
+  arguments.push_back(
+      std::make_shared<tvf::DescriptorArgumentSpecification>(
+          "COLUMNS", nullptr, /*required=*/true));
+  const std::string name = "presto.default.descriptor_probe";
+  tvf::registerTableFunction(
+      name,
+      arguments,
+      std::make_shared<tvf::GenericTableReturnTypeSpecification>(),
+      [](const std::unordered_map<std::string, std::shared_ptr<tvf::Argument>>&
+             args) {
+        auto descriptor = std::dynamic_pointer_cast<tvf::DescriptorArgument>(
+                              args.at("COLUMNS"))
+                              ->descriptor();
+        seenDescriptor().names = descriptor.names();
+        seenDescriptor().types = descriptor.types();
+        auto analysis = std::make_unique<tvf::TableFunctionAnalysis>();
+        analysis->tableFunctionHandle_ =
+            std::make_shared<ScalarArgProbeHandle>();
+        return analysis;
+      });
+
+  auto analyze =
+      [&](const std::vector<std::pair<std::string, std::string>>& fields) {
+        auto descriptor = std::make_shared<protocol::Descriptor>();
+        for (const auto& [fieldName, type] : fields) {
+          protocol::Field field;
+          field.name = std::make_shared<std::string>(fieldName);
+          if (!type.empty()) {
+            field.type = std::make_shared<std::string>(type);
+          }
+          descriptor->fields.push_back(field);
+        }
+        auto argument = std::make_shared<protocol::DescriptorArgument>();
+        argument->descriptor = descriptor;
+        protocol::ConnectorTableMetadata metadata;
+        metadata.functionName = name;
+        metadata.arguments["COLUMNS"] = argument;
+        json metadataJson;
+        protocol::to_json(metadataJson, metadata);
+        getAnalyzedTableValueFunction(metadataJson.dump(), pool.get());
+      };
+
+  analyze({{"a", "bigint"}, {"b", ""}});
+  EXPECT_EQ(seenDescriptor().names, (std::vector<std::string>{"a", "b"}));
+  ASSERT_EQ(seenDescriptor().types.size(), 2);
+  EXPECT_TRUE(seenDescriptor().types[0]->equivalent(*BIGINT()));
+
+  analyze({{"a", ""}, {"b", ""}});
+  EXPECT_EQ(seenDescriptor().names.size(), 2);
+  EXPECT_TRUE(seenDescriptor().types.empty());
+}
+
+// A scalar argument of ARRAY, MAP or ROW type must reach analyze() as a
+// single-row constant of that type. A variant cannot hold these values.
+TEST_F(FunctionMetadataTest, tableFunctionComplexScalarArguments) {
+  memory::MemoryManager::testingSetInstance(memory::MemoryManager::Options{});
+  auto pool = memory::MemoryManager::getInstance()->addLeafPool();
+
+  const auto arrayType = ARRAY(DOUBLE());
+  const auto mapType = MAP(VARCHAR(), BIGINT());
+  const auto rowType = ROW({"a", "b"}, {BIGINT(), VARCHAR()});
+
+  tvf::TableArgumentSpecList arguments;
+  arguments.push_back(
+      std::make_shared<tvf::ScalarArgumentSpecification>(
+          "EMBEDDING", arrayType, /*required=*/true));
+  arguments.push_back(
+      std::make_shared<tvf::ScalarArgumentSpecification>(
+          "M", mapType, /*required=*/true));
+  arguments.push_back(
+      std::make_shared<tvf::ScalarArgumentSpecification>(
+          "R", rowType, /*required=*/true));
+  const std::string name = "presto.default.complex_scalar_probe";
+  static std::unordered_map<std::string, VectorPtr> seen;
+  tvf::registerTableFunction(
+      name,
+      arguments,
+      std::make_shared<tvf::GenericTableReturnTypeSpecification>(),
+      [](const std::unordered_map<std::string, std::shared_ptr<tvf::Argument>>&
+             args) {
+        for (const auto& [argName, arg] : args) {
+          seen[argName] =
+              std::dynamic_pointer_cast<tvf::ScalarArgument>(arg)->value();
+        }
+        auto analysis = std::make_unique<tvf::TableFunctionAnalysis>();
+        analysis->tableFunctionHandle_ =
+            std::make_shared<ScalarArgProbeHandle>();
+        return analysis;
+      });
+
+  // The coordinator sends the single value as a serialized block. Serialize it
+  // directly, because the expression converter turns constant ROW values into
+  // ROW_CONSTRUCTOR calls instead of constants.
+  serializer::presto::PrestoVectorSerde serde;
+  auto makeScalar = [&](const TypePtr& type, const VectorPtr& vector) {
+    std::ostringstream output;
+    serde.serializeSingleColumn(vector, nullptr, pool.get(), &output);
+    const auto serialized = output.str();
+    auto argument = std::make_shared<protocol::ScalarArgument>();
+    argument->nullableValue.serializable.type =
+        expression::getTypeSignature(type);
+    argument->nullableValue.serializable.block.data =
+        encoding::Base64::encode(serialized.c_str(), serialized.size());
+    return argument;
+  };
+
+  auto embedding = BaseVector::createConstant(
+      arrayType,
+      variant::array({variant(0.5), variant(1.5), variant(2.5)}),
+      1,
+      pool.get());
+  auto map = BaseVector::createConstant(
+      mapType,
+      variant::map(
+          {{variant("x"), variant(int64_t{1})},
+           {variant("y"), variant(int64_t{2})}}),
+      1,
+      pool.get());
+  auto row = BaseVector::createConstant(
+      rowType,
+      variant::row({variant(int64_t{7}), variant("seven")}),
+      1,
+      pool.get());
+
+  protocol::ConnectorTableMetadata metadata;
+  metadata.functionName = name;
+  metadata.arguments["EMBEDDING"] = makeScalar(arrayType, embedding);
+  metadata.arguments["M"] = makeScalar(mapType, map);
+  metadata.arguments["R"] = makeScalar(rowType, row);
+  json metadataJson;
+  protocol::to_json(metadataJson, metadata);
+  getAnalyzedTableValueFunction(metadataJson.dump(), pool.get());
+
+  for (const auto& [argName, expected] :
+       std::vector<std::pair<std::string, VectorPtr>>{
+           {"EMBEDDING", embedding}, {"M", map}, {"R", row}}) {
+    const auto& actual = seen.at(argName);
+    ASSERT_EQ(actual->size(), 1) << argName;
+    ASSERT_TRUE(actual->type()->equivalent(*expected->type())) << argName;
+    EXPECT_FALSE(actual->isNullAt(0)) << argName;
+    EXPECT_EQ(actual->toString(0), expected->toString(0)) << argName;
+  }
 }

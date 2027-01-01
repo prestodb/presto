@@ -33,6 +33,11 @@ using FieldAccessTypedExprPtr =
 
 namespace facebook::presto::expression {
 
+/// Converts a Velox type to the equivalent Presto type signature string, e.g.
+/// Velox `ROW<a:BIGINT>` becomes `row(a bigint)`. Use this instead of
+/// `Type::toString()` whenever a type is sent to the Presto coordinator.
+protocol::TypeSignature getTypeSignature(const velox::TypePtr& type);
+
 /// Helper class to convert a Velox expression of type `core::ITypedExpr` to its
 /// equivalent Presto expression of type `protocol::RowExpression`:
 ///  1. A constant Velox expression of type `core::ConstantTypedExpr` is

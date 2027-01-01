@@ -30,7 +30,8 @@ import static com.facebook.presto.connector.tvf.TestingTableFunctions.TestConnec
 import static com.facebook.presto.connector.tvf.TestingTableFunctions.TestConnectorTableFunction2;
 import static com.facebook.presto.testing.TestingSession.testSessionBuilder;
 import static com.facebook.presto.testing.assertions.Assert.assertEquals;
-import static org.testng.Assert.assertFalse;
+import static com.facebook.presto.testing.assertions.Assert.assertNotNull;
+import static com.facebook.presto.testing.assertions.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.expectThrows;
 
@@ -51,6 +52,21 @@ public class TestTableFunctionRegistry
     private static final String TEST_FUNCTION_2 = "test_function2";
 
     @Test
+    public void testReplaceTableFunctions()
+    {
+        TableFunctionRegistry testFunctionRegistry = new TableFunctionRegistry();
+        ConnectorId id = new ConnectorId(CATALOG);
+
+        // Replacing works for a catalog without functions, and for one that has them.
+        testFunctionRegistry.replaceTableFunctions(id, ImmutableList.of(new TestConnectorTableFunction()));
+        assertNotNull(testFunctionRegistry.resolve(SESSION, QualifiedName.of(TEST_FUNCTION)));
+
+        testFunctionRegistry.replaceTableFunctions(id, ImmutableList.of(new TestConnectorTableFunction2()));
+        assertNull(testFunctionRegistry.resolve(SESSION, QualifiedName.of(TEST_FUNCTION)));
+        assertNotNull(testFunctionRegistry.resolve(SESSION, QualifiedName.of(TEST_FUNCTION_2)));
+    }
+
+    @Test
     public void testTableFunctionRegistry()
     {
         TableFunctionRegistry testFunctionRegistry = new TableFunctionRegistry();
@@ -64,19 +80,19 @@ public class TestTableFunctionRegistry
         assertTrue(ex.getMessage().contains("Table functions already registered for catalog: test"), ex.getMessage());
 
         // Verify table function resolution.
-        assertTrue(testFunctionRegistry.resolve(SESSION, QualifiedName.of(TEST_FUNCTION)).isPresent());
-        assertTrue(testFunctionRegistry.resolve(SESSION, QualifiedName.of(TEST_FUNCTION_2)).isPresent());
-        assertFalse(testFunctionRegistry.resolve(SESSION, QualifiedName.of("none")).isPresent());
-        assertFalse(testFunctionRegistry.resolve(MISMATCH_SESSION, QualifiedName.of("none")).isPresent());
+        assertNotNull(testFunctionRegistry.resolve(SESSION, QualifiedName.of(TEST_FUNCTION)));
+        assertNotNull(testFunctionRegistry.resolve(SESSION, QualifiedName.of(TEST_FUNCTION_2)));
+        assertNull(testFunctionRegistry.resolve(SESSION, QualifiedName.of("none")));
+        assertNull(testFunctionRegistry.resolve(MISMATCH_SESSION, QualifiedName.of("none")));
 
         // Verify metadata.
-        TableFunctionMetadata data = testFunctionRegistry.resolve(SESSION, QualifiedName.of(TEST_FUNCTION)).get();
+        TableFunctionMetadata data = testFunctionRegistry.resolve(SESSION, QualifiedName.of(TEST_FUNCTION));
         assertEquals(data.getConnectorId(), id);
         assertTrue(data.getFunction() instanceof TestConnectorTableFunction);
 
         // Verify the removal of table functions.
         testFunctionRegistry.removeTableFunctions(id);
-        assertFalse(testFunctionRegistry.resolve(SESSION, QualifiedName.of(TEST_FUNCTION)).isPresent());
+        assertNull(testFunctionRegistry.resolve(SESSION, QualifiedName.of(TEST_FUNCTION)));
 
         // Verify that null arguments table functions cannot be added.
         ex = expectThrows(NullPointerException.class, () -> testFunctionRegistry.addTableFunctions(id, ImmutableList.of(new NullArgumentsTableFunction())));
