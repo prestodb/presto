@@ -98,7 +98,7 @@ Behaviors of the casts are shown with the examples below::
         SELECT CAST(JSON '{"v1":123,"V2":"abc","v2":"abc2","v3":true}' AS ROW(v1 BIGINT, "V2" VARCHAR, v2 VARCHAR, "V3" BOOLEAN));
 
     To enforce the case of field names in ``RowType`` when casting from ``JSON`` to ``ROW``, set the configuration property ``legacy_json_cast`` to ``false``
-    in the coordinator and the worker's `configuration properties <../admin/properties.html#legacy-compatible-properties>`_.
+    in the coordinator and the worker's configuration properties.
     After setting the property, the matching is case-sensitive for double quoted field names and
     remains case-insensitive for unquoted field names. For example::
 

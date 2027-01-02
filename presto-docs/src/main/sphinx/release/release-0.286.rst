@@ -38,7 +38,7 @@ _______________
 * Add :doc:`/installation/deploy-helm` to Installation documentation. :pr:`21812`
 * Remove redundant sort columns from query plans if a unique constraint can be identified for a prefix of the ordering list. :pr:`21371`
 * Add changelog table ``$changelog`` that allows users  to track when records were added or deleted in snapshots. :pr:`20937`
-* Add `reservoir_sample <../functions/aggregate.html#reservoir_sample>`_ aggregation function which is useful for generating fixed-size samples. :pr:`21296`
+* Add :func:`reservoir_sample` aggregation function which is useful for generating fixed-size samples. :pr:`21296`
 * Remove ``exchange.async-page-transport-enabled`` configuration property as deprecated. :pr:`21772`
 * Pass extra credentials such as CAT tokens for definer mode in views. :pr:`21685`
 * Add function ``map_top_n_keys_by_value`` which returns top ``n`` keys of a map by value. :pr:`21259`
@@ -63,7 +63,7 @@ _________________________
 * Upgrade Apache Iceberg to 1.4.3.  :pr:`21714`
 * Add Iceberg Filter Pushdown Optimizer Rule for execution with Velox. :pr:`20501`
 * Add ``iceberg.pushdown-filter-enabled`` config property to Iceberg Connector. This config property controls the behaviour of Filter Pushdown in the Iceberg connector. :pr:`20501`
-* Add `register <../connector/iceberg.html#register-table>`_  and `unregister <../connector/iceberg.html#unregister-table>`_ procedures for Iceberg tables. :pr:`21335`
+* Add :ref:`register <connector/iceberg:Register Table>` and :ref:`unregister <connector/iceberg:Unregister Table>` procedures for Iceberg tables. :pr:`21335`
 * Add session property ``iceberg.delete_as_join_rewrite_enabled`` (enabled by default) to apply equality deletes as a join. :pr:`21605`
 * Add support for querying ``"$data_sequence_number"`` which returns the Iceberg data sequence number of the file containing the row. :pr:`21605`
 * Add support for querying ``"$path"`` which returns the file path containing the row. :pr:`21605`
@@ -72,9 +72,9 @@ _________________________
 * Add support for Day, Month, and Year transform function with partition column for timestamp type in Presto Iceberg connector. :pr:`21303`
 * Add support for Day, Month, Year, and Hour partition column transform functions when altering a table to add partition columns in Presto Iceberg connector. :pr:`21575`
 * Optimize Table Metadata calls for Iceberg tables. :pr:`21629`
-* Add support for `time travel <../connector/iceberg.html#time-travel-using-version-system-version-and-timestamp-system-time>`_, enabling the retrieval of historical data with the `AS OF` syntax. :pr:`21425`
-* Add support for `time travel <../connector/iceberg.html#time-travel-using-version-system-version-and-timestamp-system-time>`_ ``TIMESTAMP (SYSTEM_TIME)`` syntax includes timestamp-with-time-zone data type. It will return data based on snapshot with matching timestamp or before. :pr:`21425`
-* Add support for `time travel <../connector/iceberg.html#time-travel-using-version-system-version-and-timestamp-system-time>`_ ``VERSION (SYSTEM_VERSION)`` syntax includes snapshot id using bigint data type. :pr:`21425`
+* Add support for :ref:`time travel <connector/iceberg:Time Travel using VERSION (SYSTEM_VERSION) and TIMESTAMP (SYSTEM_TIME)>`, enabling the retrieval of historical data with the `AS OF` syntax. :pr:`21425`
+* Add support for :ref:`time travel <connector/iceberg:Time Travel using VERSION (SYSTEM_VERSION) and TIMESTAMP (SYSTEM_TIME)>` ``TIMESTAMP (SYSTEM_TIME)`` syntax includes timestamp-with-time-zone data type. It will return data based on snapshot with matching timestamp or before. :pr:`21425`
+* Add support for :ref:`time travel <connector/iceberg:Time Travel using VERSION (SYSTEM_VERSION) and TIMESTAMP (SYSTEM_TIME)>` ``VERSION (SYSTEM_VERSION)`` syntax includes snapshot id using bigint data type. :pr:`21425`
 * Add manifest file caching support for Iceberg native catalogs. :pr:`21399`
 * Fix Iceberg memory leak with ``DeleteFile``.  :pr:`21612`
 

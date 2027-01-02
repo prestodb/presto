@@ -37,10 +37,10 @@ _______________
 * Add optimization for query plans which contain RowNumber and TopNRowNumber nodes with empty input. :pr:`21914`
 * Add support for Apache DataSketches KLL sketch with the ``sketch_kll`` and related family of functions. :pr:`21568`
 * Add support for ``map_key_exists`` builtin SQL UDF. :pr:`21966`
-* Add configuration property ``legacy_json_cast`` whose default value is ``true``. See `Legacy Compatible Properties <../admin/properties.html#legacy-compatible-properties>`_. :pr:`21869`
+* Add configuration property ``legacy_json_cast`` whose default value is ``true``. :pr:`21869`
 * Add support for tracking of the input data size when there is a fragment result cache hit. This can be enabled by setting the configuration property ``fragment-result-cache.input-data-stats-enabled=true``. :pr:`22145`
 * Add JSON as a supported output format in the Presto CLI. :pr:`22181`
-* Add documentation for supported data `Type mapping <../connector/iceberg.html#type-mapping>`_  in the Iceberg connector. :pr:`22093`
+* Add documentation for supported data :ref:`connector/iceberg:Type mapping` in the Iceberg connector. :pr:`22093`
 * Add usage documentation for :doc:`/clients/presto-cli`. :pr:`22265`
 * Add usage documentation for :doc:`/clients/presto-console`. :pr:`22349`
 * Improve ``map_normalize`` builtin SQL UDF to avoid repeated reduce computation. :pr:`22211`

@@ -22,7 +22,7 @@ The C++ evaluation engine has a number of limitations:
 
   * The event listener plugin does not work at the split level.
 
-  * User-defined functions do not work in the same way, see `Remote Function Execution <features.html#remote-function-execution>`_.
+  * User-defined functions do not work in the same way, see :ref:`presto_cpp/features:Remote Function Execution`.
 
 * Memory management works differently in the C++ evaluation engine. In particular:
 
