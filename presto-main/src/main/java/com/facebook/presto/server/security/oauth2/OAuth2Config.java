@@ -60,6 +60,7 @@ public class OAuth2Config
 
     @Config("http-server.authentication.oauth2.state-key")
     @ConfigDescription("A secret key used by HMAC algorithm to sign the state parameter")
+    @ConfigSecuritySensitive
     public OAuth2Config setStateKey(String stateKey)
     {
         this.stateKey = Optional.ofNullable(stateKey);

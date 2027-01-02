@@ -13,20 +13,27 @@
  */
 package com.facebook.presto.server.security.oauth2;
 
+import com.facebook.airlift.configuration.ConfigurationFactory;
+import com.facebook.airlift.configuration.ConfigurationInspector;
 import com.facebook.airlift.units.Duration;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 import org.testng.annotations.Test;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
+import java.util.stream.Stream;
 
+import static com.facebook.airlift.configuration.ConfigBinder.configBinder;
 import static com.facebook.airlift.configuration.testing.ConfigAssertions.assertFullMapping;
 import static com.facebook.airlift.configuration.testing.ConfigAssertions.assertRecordedDefaults;
 import static com.facebook.airlift.configuration.testing.ConfigAssertions.recordDefaults;
+import static com.google.common.collect.ImmutableSet.toImmutableSet;
 import static java.util.concurrent.TimeUnit.MINUTES;
 import static java.util.concurrent.TimeUnit.SECONDS;
+import static org.testng.Assert.assertEquals;
 
 public class TestOAuth2Config
 {
@@ -98,5 +105,24 @@ public class TestOAuth2Config
                 .setAuthorizationEndpoint("endpoint");
 
         assertFullMapping(properties, expected);
+    }
+
+    @Test
+    public void testStateKeyIsRedacted()
+    {
+        ConfigurationFactory factory = new ConfigurationFactory(ImmutableMap.of(
+                "http-server.authentication.oauth2.state-key", "key-secret",
+                "http-server.authentication.oauth2.issuer", "http://127.0.0.1:9000/oauth2",
+                "http-server.authentication.oauth2.client-id", "another-consumer",
+                "http-server.authentication.oauth2.client-secret", "consumer-secret"));
+        factory.registerConfigurationClasses(binder -> configBinder(binder).bindConfig(OAuth2Config.class));
+
+        assertEquals(
+                new ConfigurationInspector().inspect(factory).stream()
+                        .flatMap(record -> record.getAttributes().stream())
+                        .filter(attribute -> attribute.getPropertyName().equals("http-server.authentication.oauth2.state-key"))
+                        .flatMap(attribute -> Stream.of(attribute.getDefaultValue(), attribute.getCurrentValue()))
+                        .collect(toImmutableSet()),
+                ImmutableSet.of("[REDACTED]"));
     }
 }
