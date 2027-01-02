@@ -87,8 +87,10 @@ BroadcastExchangeSource::request(
 folly::SemiFuture<BroadcastExchangeSource::Response>
 BroadcastExchangeSource::requestDataSizes(
     std::chrono::microseconds /*maxWait*/) {
+  // The exchange client does not keep 'this' alive until the callback runs.
+  auto self = shared_from_this();
   // Deferred execution to avoid blocking the caller thread.
-  return folly::makeSemiFuture().deferValue([this](auto&&) -> Response {
+  return folly::makeSemiFuture().deferValue([this, self](auto&&) -> Response {
     SCOPE_EXIT {
       checkFinish();
     };
