@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+
+# Tests for dependency-image-registry with a stub docker on PATH.
+
+set -euo pipefail
+# CI steps export GH_TOKEN; the cases below set it explicitly.
+unset GH_TOKEN
+
+script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/dependency-image-registry"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+failures=0
+
+fail() {
+  echo "FAIL: $*" >&2
+  failures=$((failures + 1))
+}
+
+# The stub answers "docker buildx imagetools inspect --raw REF" from
+# $work/answers/<REF with / and : replaced by _>: stdout, plus an optional
+# .err file and .rc exit code.
+mkdir -p "$work/bin" "$work/answers"
+cat >"$work/bin/docker" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >>"$STUB_ANSWERS/log"
+case "$1" in
+  tag | push) exit "$(cat "$STUB_ANSWERS/$1.rc" 2>/dev/null || echo 0)" ;;
+esac
+[[ "$2 $3" != "imagetools create" ]] || exit 0
+if [[ "$4" != --raw ]]; then
+  # inspect REF --format ...: the descriptor of REF.
+  ref="$4"
+  [[ "$5 $6" == "--format {{json .Manifest}}" ]] || { echo "ERROR: unexpected format $6" >&2; exit 3; }
+  f="$STUB_ANSWERS/$(echo "$ref" | tr '/:@' '___').digest"
+  [[ -f "$f" ]] || { echo "ERROR: $ref: not found" >&2; exit 1; }
+  echo "{\"digest\":\"$(cat "$f")\"}"
+  exit 0
+fi
+ref="${!#}"
+f="$STUB_ANSWERS/$(echo "$ref" | tr '/:@' '___')"
+[[ -f "$f.err" ]] && cat "$f.err" >&2
+[[ -f "$f" ]] && cat "$f"
+exit "$(cat "$f.rc" 2>/dev/null || echo 0)"
+STUB
+chmod +x "$work/bin/docker"
+cat >"$work/bin/skopeo" <<'STUB'
+#!/usr/bin/env bash
+echo "skopeo $*" >>"$STUB_ANSWERS/log"
+exit "$(cat "$STUB_ANSWERS/skopeo.rc" 2>/dev/null || echo 0)"
+STUB
+chmod +x "$work/bin/skopeo"
+# gh answers "api PATH" from $STUB_ANSWERS/gh/<PATH with / replaced by _>.
+cat >"$work/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+f="$STUB_ANSWERS/gh/$(echo "$2" | tr '/' '_')"
+if [[ -f "$f" ]]; then
+  if [[ "${3:-}" == --jq ]]; then jq -r "$4" <"$f"; else cat "$f"; fi
+else
+  echo "gh: Not Found (HTTP 404)" >&2
+  exit 1
+fi
+STUB
+chmod +x "$work/bin/gh"
+mkdir -p "$work/answers/gh"
+export STUB_ANSWERS="$work/answers"
+
+answer() {
+  local ref="$1" rc="$2" out="$3" err="${4:-}" f
+  f="$work/answers/$(echo "$ref" | tr '/:@' '___')"
+  printf '%s' "$out" >"$f"
+  echo "$rc" >"$f.rc"
+  [[ -z "$err" ]] || printf '%s\n' "$err" >"$f.err"
+}
+
+run() {
+  PATH="$work/bin:$PATH" "$script" "$@"
+}
+
+expect_rc() {
+  local want="$1" rc=0
+  shift
+  run "$@" >/dev/null 2>&1 || rc=$?
+  [[ "$rc" == "$want" ]] || fail "$* exited $rc, want $want"
+}
+
+index='{"manifests":[{"digest":"sha256:a","platform":{"os":"linux","architecture":"amd64"}},{"digest":"sha256:b","platform":{"os":"linux","architecture":"arm64"}}]}'
+answer ghcr.io/o/img:multi 0 "$index"
+answer ghcr.io/o/img@sha256:a 0 '{"layers":[{"size":100},{"size":23}]}'
+answer ghcr.io/o/img@sha256:b 0 '{"layers":[{"size":7}]}'
+answer ghcr.io/o/img:single 0 '{"layers":[{"size":5},{"size":6}]}'
+answer ghcr.io/o/img:gone 1 '' 'ERROR: ghcr.io/o/img:gone: not found'
+answer ghcr.io/o/img:denied 1 '' 'ERROR: unexpected status from HEAD request: 401 Unauthorized'
+answer ghcr.io/o/img:unknown 1 '' 'ERROR: MANIFEST_UNKNOWN: manifest unknown'
+answer ghcr.io/o/img:noarm 0 '{"manifests":[{"digest":"sha256:a","platform":{"os":"linux","architecture":"amd64"}}]}'
+
+expect_rc 0 exists ghcr.io/o/img:multi
+expect_rc 1 exists ghcr.io/o/img:gone
+expect_rc 1 exists ghcr.io/o/img:unknown
+expect_rc 2 exists ghcr.io/o/img:denied
+expect_rc 2 exists
+expect_rc 2 bogus ghcr.io/o/img:multi
+
+[[ "$(run size ghcr.io/o/img:multi)" == 123 ]] || fail "amd64 size of an index"
+[[ "$(run size ghcr.io/o/img:multi arm64)" == 7 ]] || fail "arm64 size of an index"
+[[ "$(run size ghcr.io/o/img:single)" == 11 ]] || fail "size of a single manifest"
+expect_rc 2 size ghcr.io/o/img:noarm arm64
+expect_rc 2 size ghcr.io/o/img:gone
+
+answer ghcr.io/o/img:atbudget 0 '{"layers":[{"size":4499999999},{"size":1}]}'
+answer ghcr.io/o/img:overbudget 0 '{"layers":[{"size":4500000000},{"size":1}]}'
+expect_rc 0 check-size ghcr.io/o/img:multi
+expect_rc 0 check-size ghcr.io/o/img:atbudget
+expect_rc 1 check-size ghcr.io/o/img:overbudget
+expect_rc 2 check-size ghcr.io/o/img:gone
+
+d="sha256:$(printf 'c%.0s' {1..64})"
+echo "$d" >"$work/answers/ghcr.io_o_img_single.digest"
+[[ "$(run pin ghcr.io/o/img:single)" == "ghcr.io/o/img@$d" ]] || fail "pin of a tag"
+expect_rc 2 pin ghcr.io/o/img:gone
+echo "sha256:short" >"$work/answers/ghcr.io_o_img_bad.digest"
+expect_rc 2 pin ghcr.io/o/img:bad
+
+# push goes through a candidate tag and only tags REF when the size passes.
+answer ghcr.io/o/img:ok-candidate 0 '{"layers":[{"size":10}]}'
+: >"$work/answers/log"
+expect_rc 0 push local:img ghcr.io/o/img:ok amd64
+grep -qx 'tag local:img ghcr.io/o/img:ok-candidate' "$work/answers/log" || fail "push did not tag the candidate"
+grep -qx 'push ghcr.io/o/img:ok-candidate' "$work/answers/log" || fail "push did not push the candidate"
+grep -qx 'buildx imagetools create --prefer-index=false --tag ghcr.io/o/img:ok ghcr.io/o/img:ok-candidate' "$work/answers/log" \
+  || fail "push did not copy the candidate to the final tag"
+
+answer ghcr.io/o/img:big-candidate 0 '{"layers":[{"size":4500000001}]}'
+: >"$work/answers/log"
+expect_rc 1 push local:img ghcr.io/o/img:big amd64
+! grep -q 'imagetools create' "$work/answers/log" || fail "an oversize image got the final tag"
+
+echo 1 >"$work/answers/push.rc"
+: >"$work/answers/log"
+expect_rc 2 push local:img ghcr.io/o/img:ok amd64
+! grep -q 'imagetools create' "$work/answers/log" || fail "a failed push got the final tag"
+rm "$work/answers/push.rc"
+expect_rc 2 push local:img ghcr.io/o/img:ok
+
+# check-size uses the pushed architecture's image of an index.
+answer ghcr.io/o/img:arm-candidate 0 '{"manifests":[{"digest":"sha256:a","platform":{"os":"linux","architecture":"amd64"}},{"digest":"sha256:big","platform":{"os":"linux","architecture":"arm64"}}]}'
+answer ghcr.io/o/img@sha256:big 0 '{"layers":[{"size":4500000001}]}'
+: >"$work/answers/log"
+expect_rc 1 push local:img ghcr.io/o/img:arm arm64
+! grep -q 'imagetools create' "$work/answers/log" || fail "an oversize arm64 image got the final tag"
+
+# push-archive uploads with skopeo, never docker load.
+: >"$work/answers/log"
+expect_rc 0 push-archive /tmp/image.tar ghcr.io/o/img:ok amd64
+grep -qx 'skopeo copy --quiet docker-archive:/tmp/image.tar docker://ghcr.io/o/img:ok-candidate' "$work/answers/log" \
+  || fail "push-archive did not copy the archive with skopeo"
+! grep -qE '^(load|tag|push) ' "$work/answers/log" || fail "push-archive used docker load/tag/push"
+echo 1 >"$work/answers/skopeo.rc"
+expect_rc 2 push-archive /tmp/image.tar ghcr.io/o/img:ok amd64
+rm "$work/answers/skopeo.rc"
+
+# "denied" means missing only when the packages API says the package is gone.
+answer ghcr.io/neworg/img:t 1 '' 'ERROR: failed to authorize: DENIED: denied'
+answer ghcr.io/neworg/there:t 1 '' 'ERROR: failed to authorize: DENIED: denied'
+echo '{"type":"Organization"}' >"$work/answers/gh/users_neworg"
+echo '{"name":"there"}' >"$work/answers/gh/orgs_neworg_packages_container_there"
+GH_TOKEN=x expect_rc 1 exists ghcr.io/neworg/img:t
+GH_TOKEN=x expect_rc 2 exists ghcr.io/neworg/there:t
+expect_rc 2 exists ghcr.io/neworg/img:t
+answer ghcr.io/someone/img:t 1 '' 'ERROR: unexpected status: 403 Forbidden'
+echo '{"type":"User"}' >"$work/answers/gh/users_someone"
+GH_TOKEN=x expect_rc 1 exists ghcr.io/someone/img:t
+echo '{}' >"$work/answers/gh/users_someone_packages_container_img"
+GH_TOKEN=x expect_rc 2 exists ghcr.io/someone/img:t
+
+# A missing docker must be an error, never "image missing".
+mkdir -p "$work/nodocker"
+for tool in bash jq; do
+  ln -s "$(command -v "$tool")" "$work/nodocker/$tool"
+done
+rc=0
+PATH="$work/nodocker" "$script" exists ghcr.io/o/img:multi >/dev/null 2>&1 || rc=$?
+[[ "$rc" == 2 ]] || fail "missing docker exited $rc, want 2"
+
+if (( failures > 0 )); then
+  echo "$failures test(s) failed" >&2
+  exit 1
+fi
+echo "dependency-image-registry: all tests passed"

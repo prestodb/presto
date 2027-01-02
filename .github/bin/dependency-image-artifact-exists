@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+
+# Usage: dependency-image-artifact-exists NAME HEAD_REPO_ID HEAD_BRANCH MAX_AGE_MINUTES
+# Exits 0 if a run from that head repository and branch uploaded an unexpired
+# artifact NAME within MAX_AGE_MINUTES, 1 if not, 2 on error.
+# Env: GITHUB_REPOSITORY, GH_TOKEN; NOW (epoch seconds, for tests).
+
+set -euo pipefail
+
+if (( $# != 4 )) || [[ ! "$2" =~ ^[0-9]+$ || ! "$4" =~ ^[0-9]+$ ]]; then
+  echo "usage: $0 NAME HEAD_REPO_ID HEAD_BRANCH MAX_AGE_MINUTES" >&2
+  exit 2
+fi
+: "${GITHUB_REPOSITORY:?}"
+
+if ! artifacts="$(gh api --paginate --method GET "repos/$GITHUB_REPOSITORY/actions/artifacts" \
+  -f name="$1" -f per_page=100 --jq '.artifacts[]' | jq -s .)"; then
+  echo "Could not list the artifacts named $1" >&2
+  exit 2
+fi
+count="$(jq --argjson repo "$2" --arg branch "$3" --argjson max_age "$(( $4 * 60 ))" \
+  --argjson now "${NOW:-$(date +%s)}" '
+  [.[] | select((.expired | not)
+    and .workflow_run.head_repository_id == $repo and .workflow_run.head_branch == $branch
+    and ($now - (.created_at | fromdateiso8601)) <= $max_age)] | length' <<<"$artifacts")" || exit 2
+(( count > 0 ))

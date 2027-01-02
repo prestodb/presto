@@ -1,0 +1,91 @@
+#!/usr/bin/env -S python3 -I
+"""Checks that ARCHIVE is a plain `docker save` tarball of one image before a
+privileged job hands it to skopeo, in one streaming pass: uncompressed, only
+the OCI layout members as regular files or directories, no sparse,
+duplicate or PAX global entries, and every blob JSON or an uncompressed tar,
+so skopeo, which decompresses blobs by their leading magic, has nothing to
+expand past the caller's size cap.
+
+Usage: dependency-image-archive-check ARCHIVE
+"""
+
+import json
+import os
+import re
+import sys
+import tarfile
+
+ALLOWED = re.compile(
+    r"\A(manifest\.json|index\.json|oci-layout|repositories|blobs/?|blobs/sha256/?"
+    r"|blobs/sha256/[0-9a-f]{64})\Z"
+)
+
+
+def die(message):
+    sys.exit(f"dependency-image-archive-check: {message}")
+
+
+# What containers/image's AutoDecompress detects: gzip, bzip2, xz, zstd.
+COMPRESSED = (b"\x1f\x8b", b"BZh", b"\xfd7zXZ\x00", b"\x28\xb5\x2f\xfd")
+
+
+def plain_blob(head, size):
+    # Config and manifest blobs are JSON; layers are tars with a valid first
+    # header, and an empty layer is a few zero blocks.
+    if head.startswith(COMPRESSED):
+        return False
+    if head[:1] == b"{":
+        return True
+    if len(head) == 512 and not any(head):
+        return size <= 10240
+    try:
+        tarfile.TarInfo.frombuf(head, "utf-8", "surrogateescape")
+    except tarfile.HeaderError:
+        return False
+    return head[257:262] == b"ustar"
+
+
+def main():
+    if len(sys.argv) != 2 or not os.path.isfile(sys.argv[1]):
+        die("usage: dependency-image-archive-check ARCHIVE")
+    seen = set()
+    manifest = None
+    try:
+        with tarfile.open(sys.argv[1], mode="r|") as archive:
+            for member in archive:
+                # Python applies a global header to later members, Go doesn't,
+                # so the two could see different names.
+                if archive.pax_headers:
+                    die("PAX global headers are not allowed")
+                name = member.name
+                if not ALLOWED.match(name):
+                    die(f"unexpected archive member: {name!r}")
+                if name in seen:
+                    die(f"duplicate archive member: {name}")
+                seen.add(name)
+                if member.issparse():
+                    die(f"sparse archive member: {name}")
+                if member.isdir():
+                    continue
+                if not member.isfile():
+                    die(f"{name} is not a regular file or directory")
+                data = archive.extractfile(member)
+                if name == "manifest.json":
+                    manifest = data.read(1 << 20)
+                elif name.startswith("blobs/sha256/") and member.size > 0:
+                    if not plain_blob(data.read(512), member.size):
+                        die(f"{name} is neither JSON nor an uncompressed tar")
+    except (OSError, tarfile.TarError) as error:
+        die(f"not an uncompressed tar archive: {error}")
+    if manifest is None:
+        die("no manifest.json")
+    try:
+        images = json.loads(manifest)
+    except ValueError:
+        die("manifest.json is not valid JSON")
+    if not isinstance(images, list) or len(images) != 1:
+        die("manifest.json must list exactly one image")
+    print(f"{sys.argv[1]}: one image, {len(seen)} members")
+
+
+main()

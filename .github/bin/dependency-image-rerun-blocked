@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+
+# Re-runs the failed jobs of prestocpp-native PR runs whose dependency image
+# resolve failed, once the image they need exists. Flaky test failures are
+# left alone: a run counts only if its "dependency-image / resolve" job failed.
+#
+# Usage:
+#   dependency-image-rerun-blocked           newest run per open PR branch
+#                                            from the last SINCE_HOURS
+#   dependency-image-rerun-blocked RUN_ID    just that run
+# Env: GITHUB_REPOSITORY, GH_TOKEN; SINCE_HOURS (default 24), MAX_RERUNS
+# (default 30).
+
+set -euo pipefail
+
+: "${GITHUB_REPOSITORY:?}"
+since_hours="${SINCE_HOURS:-24}"
+max_reruns="${MAX_RERUNS:-30}"
+
+resolve_failed() {
+  local blocked
+  blocked="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs?filter=latest&per_page=100" \
+    --jq '[.jobs[] | select(.name == "dependency-image / resolve" and .conclusion == "failure")] | length')"
+  (( blocked > 0 ))
+}
+
+rerun() {
+  if gh run rerun "$1" --repo "$GITHUB_REPOSITORY" --failed; then
+    echo "Re-ran the failed jobs of run $1"
+  else
+    echo "::warning::Could not re-run run $1"
+    return 1
+  fi
+}
+
+if [[ -n "${1:-}" ]]; then
+  [[ "$1" =~ ^[0-9]+$ ]] || { echo "usage: $0 [RUN_ID]" >&2; exit 2; }
+  if resolve_failed "$1"; then
+    rerun "$1"
+  else
+    echo "Run $1 did not fail to resolve the image; not re-running it."
+  fi
+  exit 0
+fi
+
+if since="$(date -u -d "-$since_hours hours" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)"; then
+  :
+else
+  since="$(date -u -v-"$since_hours"H +%Y-%m-%dT%H:%M:%SZ)"
+fi
+
+runs="$(gh api --paginate --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/prestocpp-native.yml/runs" \
+  -f event=pull_request -f created=">=$since" -f per_page=100 --jq '.workflow_runs[]' | jq -s .)"
+
+# "<id> <head owner> <head branch>" for the newest failed run per branch.
+candidates="$(jq -r '
+  group_by([.head_repository.full_name, .head_branch])
+  | map(max_by(.created_at))
+  | .[] | select(.conclusion == "failure")
+  | "\(.id) \(.head_repository.owner.login) \(.head_branch)"' <<<"$runs")"
+
+count=0
+errors=0
+while read -r id owner branch; do
+  [[ -n "$id" ]] || continue
+  if (( count >= max_reruns )); then
+    echo "::warning::Stopped after $max_reruns re-runs"
+    break
+  fi
+  open="$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open -f head="$owner:$branch" --jq length)"
+  (( open > 0 )) || continue
+  resolve_failed "$id" || continue
+  if rerun "$id"; then
+    count=$((count + 1))
+  else
+    errors=$((errors + 1))
+  fi
+done <<<"$candidates"
+echo "Re-ran $count run(s) blocked on the dependency image since $since"
+(( errors == 0 ))

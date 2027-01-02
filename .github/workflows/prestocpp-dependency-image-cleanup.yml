@@ -1,0 +1,86 @@
+name: prestocpp-dependency-image-cleanup
+
+# Deletes PR dependency images (presto-native-dependency-pr) once their PR is
+# closed or they go stale; .github/bin/dependency-image-cleanup-plan has the
+# rules. Deleting needs the package to grant this repository the Admin role
+# under "Manage Actions access".
+
+on:
+  schedule:
+    - cron: 0 5 * * *
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only list what would be deleted.
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    if: github.repository == 'prestodb/presto' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/bin
+
+      - name: Test the cleanup plan
+        run: .github/bin/test-dependency-image-cleanup-plan
+
+      - name: Delete stale PR images
+        # bash, not the default shell: pipefail keeps a failed listing from
+        # reading as an empty package.
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+          PACKAGE: presto-native-dependency-pr
+        run: |
+          owner="$GITHUB_REPOSITORY_OWNER"
+          # The user packages API needs a user token, which GITHUB_TOKEN isn't.
+          if [[ "$(gh api "users/$owner" --jq .type)" != Organization ]]; then
+            echo "$owner is not an organization; clean up its packages by hand"
+            exit 0
+          fi
+          scope="orgs/$owner"
+
+          if ! versions="$(gh api --paginate "$scope/packages/container/$PACKAGE/versions?per_page=100" 2>err.txt | jq -s 'add // []')"; then
+            if grep -q 'HTTP 404' err.txt; then
+              echo "Package $PACKAGE does not exist yet, nothing to clean up"
+              exit 0
+            fi
+            cat err.txt >&2
+            exit 1
+          fi
+          echo "$(jq length <<<"$versions") versions in $PACKAGE"
+
+          states='{}'
+          for n in $(jq -r '[.[].metadata.container.tags[]? | capture("^pr(?<n>[0-9]+)-deps-").n] | unique[]' <<<"$versions"); do
+            state="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$n" --jq .state)"
+            states="$(jq --arg n "$n" --arg s "$state" '. + {($n): $s}' <<<"$states")"
+          done
+
+          plan="$(.github/bin/dependency-image-cleanup-plan "$states" <<<"$versions")"
+          if [[ -z "$plan" ]]; then
+            echo "Nothing to delete"
+            exit 0
+          fi
+          while read -r id reason; do
+            if [[ "$DRY_RUN" == true ]]; then
+              echo "Would delete $id: $reason"
+            else
+              gh api --method DELETE "$scope/packages/container/$PACKAGE/versions/$id"
+              echo "Deleted $id: $reason"
+            fi
+          done <<<"$plan"

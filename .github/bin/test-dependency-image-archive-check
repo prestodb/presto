@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+
+# Tests for dependency-image-archive-check with hand-built archives.
+
+set -euo pipefail
+
+check="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/dependency-image-archive-check"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+failures=0
+
+fail() {
+  echo "FAIL: $*" >&2
+  failures=$((failures + 1))
+}
+
+blob="$(printf 'a%.0s' {1..64})"
+config="$(printf 'c%.0s' {1..64})"
+
+# Builds $work/<name>.tar from a fresh OCI-style tree, after running "$@" in it.
+archive() {
+  local name="$1"
+  shift
+  local dir="$work/$name"
+  rm -rf "$dir"
+  mkdir -p "$dir/blobs/sha256"
+  echo '[{"Config":"blobs/sha256/x"}]' >"$dir/manifest.json"
+  echo '{}' >"$dir/index.json"
+  echo '{}' >"$dir/oci-layout"
+  echo '{"architecture":"amd64"}' >"$dir/blobs/sha256/$config"
+  echo layer >"$work/file"
+  tar -cf "$dir/blobs/sha256/$blob" -C "$work" file
+  (cd "$dir" && "$@")
+  tar -cf "$work/$name.tar" -C "$dir" .
+  # tar -C dir . prefixes ./; docker save doesn't, so rebuild without it.
+  (cd "$dir" && tar -cf "$work/$name.tar" -- *)
+  echo "$work/$name.tar"
+}
+
+expect() {
+  local want="$1" what="$2" path="$3" rc=0
+  "$check" "$path" >/dev/null 2>&1 || rc=$?
+  if [[ "$want" == ok && "$rc" != 0 ]]; then
+    fail "$what was rejected"
+  elif [[ "$want" == reject && "$rc" == 0 ]]; then
+    fail "$what was accepted"
+  fi
+}
+
+expect ok "a docker save archive" "$(archive good true)"
+expect ok "an archive with repositories" "$(archive repos sh -c 'echo "{}" >repositories')"
+expect reject "a symlink" "$(archive link ln -s /etc/passwd "blobs/sha256/$(printf 'b%.0s' {1..64})")"
+expect reject "an unexpected file" "$(archive extra sh -c 'echo x >evil.sh')"
+expect reject "a short blob name" "$(archive short sh -c 'echo x >blobs/sha256/abc')"
+expect reject "two images" "$(archive two sh -c 'echo "[{},{}]" >manifest.json')"
+expect reject "a manifest that is not an array" "$(archive obj sh -c 'echo "{}" >manifest.json')"
+expect reject "no manifest" "$(archive nomanifest rm manifest.json)"
+expect reject "a nested directory" "$(archive nested mkdir blobs/sha256/sub)"
+expect ok "an empty layer" "$(archive empty sh -c "head -c 1024 /dev/zero >blobs/sha256/$blob")"
+expect reject "a gzip-compressed layer" "$(archive gzlayer sh -c "gzip -c blobs/sha256/$blob >x && mv x blobs/sha256/$blob")"
+expect reject "a raw blob" "$(archive raw sh -c "echo layer >blobs/sha256/$blob")"
+gzip -c "$(archive gzouter true)" >"$work/gzouter.tar.gz"
+expect reject "a gzip-compressed archive" "$work/gzouter.tar.gz"
+python3 -I - "$work/sparse.tar" <<'PY'
+import io, sys, tarfile
+with tarfile.open(sys.argv[1], "w", format=tarfile.GNU_FORMAT) as t:
+    info = tarfile.TarInfo("manifest.json")
+    info.size = 4
+    t.addfile(info, io.BytesIO(b"[{}]"))
+    sparse = tarfile.TarInfo("blobs/sha256/" + "d" * 64)
+    sparse.type = tarfile.GNUTYPE_SPARSE
+    t.addfile(sparse)
+PY
+expect reject "a sparse member" "$work/sparse.tar"
+python3 -I - "$work/dup.tar" <<'PY'
+import io, sys, tarfile
+with tarfile.open(sys.argv[1], "w") as t:
+    for data in (b"[{}]", b"[{}]"):
+        info = tarfile.TarInfo("manifest.json")
+        info.size = len(data)
+        t.addfile(info, io.BytesIO(data))
+PY
+expect reject "a duplicate member" "$work/dup.tar"
+# Python names the first member "repositories", Go its real blob name;
+# later members carry their own PAX path, so everything else looks valid.
+python3 -I - "$work/global.tar" <<'PY'
+import io, sys, tarfile
+def member(t, name, data, local):
+    info = tarfile.TarInfo(name)
+    info.size = len(data)
+    if local:
+        info.pax_headers = {"path": name}
+    t.addfile(info, io.BytesIO(data))
+with tarfile.open(sys.argv[1], "w", format=tarfile.PAX_FORMAT, pax_headers={"path": "repositories"}) as t:
+    member(t, "blobs/sha256/" + "a" * 64, b"{}", False)
+    member(t, "manifest.json", b"[{}]", True)
+PY
+expect reject "a PAX global header" "$work/global.tar"
+# 512-byte heads with a valid checksum: one starting with the gzip magic,
+# one without the ustar magic.
+python3 -I - "$work/gzhead.bin" "$work/v7head.bin" <<'PY'
+import sys, tarfile
+def head(patch):
+    info = tarfile.TarInfo("x")
+    buf = bytearray(info.tobuf(tarfile.USTAR_FORMAT))
+    patch(buf)
+    buf[148:156] = b" " * 8
+    buf[148:156] = b"%06o\0 " % sum(buf)
+    return bytes(buf) + bytes(1024)
+open(sys.argv[1], "wb").write(head(lambda b: b.__setitem__(slice(0, 3), b"\x1f\x8b\x08")))
+open(sys.argv[2], "wb").write(head(lambda b: b.__setitem__(slice(257, 265), bytes(8))))
+PY
+expect reject "a tar header starting with the gzip magic" "$(archive gzhead cp "$work/gzhead.bin" "blobs/sha256/$blob")"
+expect reject "a tar header without the ustar magic" "$(archive v7head cp "$work/v7head.bin" "blobs/sha256/$blob")"
+python3 -I - "$work/posing.gz" <<'PY'
+import gzip, sys
+# A gzip stream whose FNAME pushes "ustar" to offset 257.
+data = gzip.compress(b"x" * 4096, mtime=0)
+head = data[:3] + b"\x08" + data[4:10] + b"a" * (257 - 10) + b"ustar\0" + data[10:]
+open(sys.argv[1], "wb").write(head)
+PY
+expect reject "gzip posing as a tar" "$(archive posing cp "$work/posing.gz" "blobs/sha256/$blob")"
+expect reject "ustar at the wrong offset" "$(archive offset sh -c "printf '%0300d' 0 | tr 0 x >blobs/sha256/$blob; echo ustar >>blobs/sha256/$blob")"
+expect reject "a long all-zero blob" "$(archive zeros sh -c "head -c 20480 /dev/zero >blobs/sha256/$blob")"
+expect reject "a fifo" "$(archive fifo mkfifo "blobs/sha256/$(printf 'f%.0s' {1..64})")"
+out="$("$check" "$work/fifo.tar" 2>&1)" || true
+grep -q "not a regular file" <<<"$out" || fail "a fifo was not rejected as a non-regular file"
+expect reject "a hard link" "$(archive hard ln "blobs/sha256/$blob" "blobs/sha256/$(printf 'e%.0s' {1..64})")"
+echo notatar >"$work/plain"
+expect reject "a non-tar file" "$work/plain"
+expect reject "a missing file" "$work/missing.tar"
+
+if (( failures > 0 )); then
+  echo "$failures test(s) failed" >&2
+  exit 1
+fi
+echo "dependency-image-archive-check: all tests passed"

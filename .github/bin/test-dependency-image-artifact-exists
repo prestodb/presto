@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+
+# Tests for dependency-image-artifact-exists with a stub gh.
+
+set -euo pipefail
+
+script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/dependency-image-artifact-exists"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+failures=0
+
+fail() {
+  echo "FAIL: $*" >&2
+  failures=$((failures + 1))
+}
+
+mkdir -p "$work/bin"
+cat >"$work/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+[[ -f "$STUB_DIR/artifacts.json" ]] || { echo "HTTP 500" >&2; exit 1; }
+# Like the API, return only artifacts with the requested name.
+name=""
+for ((i = 1; i < $#; i++)); do
+  [[ "${!i}" != -f ]] || { j=$((i + 1)); [[ "${!j}" != name=* ]] || name="${!j#name=}"; }
+done
+jq -c --arg n "$name" '.artifacts[] | select(.name == $n)' "$STUB_DIR/artifacts.json"
+STUB
+chmod +x "$work/bin/gh"
+
+artifact() {
+  jq -n --argjson repo "$1" --arg b "$2" --arg c "$3" --argjson e "$4" \
+    '{name: "a", expired: $e, created_at: $c, workflow_run: {head_repository_id: $repo, head_branch: $b}}'
+}
+check() {
+  local want="$1" rc=0
+  shift
+  PATH="$work/bin:$PATH" STUB_DIR="$work" GITHUB_REPOSITORY=o/r NOW=1798200000 \
+    "$script" "$@" 2>/dev/null || rc=$?
+  [[ "$rc" == "$want" ]] || fail "$* exited $rc, want $want"
+}
+
+# NOW is 2026-12-25T12:00:00Z.
+{
+  artifact 7 b 2026-12-25T11:00:00Z false
+  artifact 7 old 2026-12-25T08:00:00Z false
+  artifact 7 gone 2026-12-25T12:00:00Z true
+  artifact 8 b2 2026-12-25T12:00:00Z false
+} | jq -s '{artifacts: .}' >"$work/artifacts.json"
+
+check 0 a 7 b 90
+check 1 a 7 b 59
+check 1 a 7 old 90
+check 0 a 7 old 240
+check 1 a 7 gone 90
+check 1 a 8 b 90
+check 1 a 7 b2 90
+check 1 a 7 'b*' 90
+check 1 other 7 b 90
+check 2 a x b 90
+check 2 a 7 b
+rm "$work/artifacts.json"
+check 2 a 7 b 90
+
+if (( failures > 0 )); then
+  echo "$failures test(s) failed" >&2
+  exit 1
+fi
+echo "dependency-image-artifact-exists: all tests passed"

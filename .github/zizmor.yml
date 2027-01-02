@@ -2,3 +2,6 @@ rules:
   dangerous-triggers:
     ignore:
       - codenotify.yml
+      # Never checks out or runs PR code; it pushes a PR-built image artifact
+      # to the -pr package. See the header of the workflow.
+      - prestocpp-dependency-image-publish.yml

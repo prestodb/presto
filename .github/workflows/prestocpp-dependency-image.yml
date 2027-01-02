@@ -1,0 +1,241 @@
+name: prestocpp-dependency-image
+
+# Resolves the Prestissimo dependency image for one architecture of the
+# caller's checkout. The tag is a hash of the image's inputs
+# (.github/bin/dependency-image-tag), so an existing tag never needs a
+# rebuild. On master a missing tag is built and pushed here; a PR's image
+# comes from prestocpp-dependency-image-pr.yml and -publish.yml instead.
+
+on:
+  workflow_call:
+    inputs:
+      arch:
+        description: amd64 or arm64.
+        type: string
+        default: amd64
+      manifest:
+        description: Afterwards, join the amd64 and arm64 images into the multi-arch tag.
+        type: boolean
+        default: false
+      force:
+        description: Rebuild and push the image even if the tag exists.
+        type: boolean
+        default: false
+    outputs:
+      image:
+        description: Digest-pinned image reference for the caller's container jobs.
+        value: ${{ jobs.build.outputs.image || jobs.resolve.outputs.image }}
+      built:
+        description: Whether this run built and pushed the image.
+        value: ${{ jobs.build.result == 'success' && jobs.build.outputs.skipped != 'true' }}
+
+permissions: {}
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      image: ${{ steps.resolve.outputs.image }}
+      name: ${{ steps.resolve.outputs.name }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      build: ${{ steps.resolve.outputs.build }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          submodules: true
+
+      - name: Test the dependency image scripts
+        run: |
+          for t in .github/bin/test-dependency-image-*; do
+            "$t"
+          done
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve the image
+        id: resolve
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          ARCH: ${{ inputs.arch }}
+          FORCE: ${{ inputs.force }}
+          DEPENDENCY_IMAGE_PUBLISH: ${{ vars.DEPENDENCY_IMAGE_PUBLISH }}
+          # See dependency-image-name for which repositories publish.
+          PUBLISH: ${{ github.ref == 'refs/heads/master' && (github.repository == 'prestodb/presto' || vars.DEPENDENCY_IMAGE_PUBLISH == 'true') }}
+        run: |
+          name="$(.github/bin/dependency-image-name)"
+          tag="$(.github/bin/dependency-image-tag)"
+          image="$name:$tag-$ARCH"
+          registry=.github/bin/dependency-image-registry
+          echo "Dependency inputs:"
+          .github/bin/dependency-image-tag --list | sed 's/^/  /'
+
+          exists() {
+            local rc=0
+            "$registry" exists "$1" || rc=$?
+            (( rc != 2 )) || exit 1
+            return "$rc"
+          }
+
+          build=false
+          if [[ "$FORCE" == true && "$PUBLISH" == true ]]; then
+            build=true
+          elif exists "$image"; then
+            :
+          elif [[ "$EVENT" == pull_request ]]; then
+            image="$name-pr:pr$PR_NUMBER-$tag-$ARCH"
+            if ! exists "$image"; then
+              echo "::error::Neither $name:$tag-$ARCH nor $image exists." \
+                "If this PR changes the dependency image inputs, prestocpp-dependency-image-pr builds the image" \
+                "and prestocpp-dependency-image-publish pushes it and re-runs this workflow." \
+                "Otherwise master has no image for these inputs yet: its prestocpp-native run builds it and" \
+                "then re-runs PRs that failed here."
+              exit 1
+            fi
+          elif [[ "$PUBLISH" == true ]]; then
+            build=true
+          else
+            echo "::error::$image does not exist, and only master in a publishing repository builds it" \
+              "(see .github/bin/dependency-image-name)."
+            exit 1
+          fi
+          if [[ "$build" != true ]]; then
+            "$registry" check-size "$image" "$ARCH"
+            # Pinned, so a re-pushed tag can't change the image under a run.
+            image="$("$registry" pin "$image")"
+          fi
+
+          echo "Using $image (build: $build)"
+          echo "Dependency image: \`$image\` (build: $build)" >>"$GITHUB_STEP_SUMMARY"
+          {
+            echo "image=$image"
+            echo "name=$name"
+            echo "tag=$tag"
+            echo "build=$build"
+          } >>"$GITHUB_OUTPUT"
+
+  # No concurrency group: any workflow, a fork PR's included, could join or
+  # cancel a guessable one. Two master runs may build the same tag; the check
+  # below and the candidate push make that harmless, only costly.
+  build:
+    needs: resolve
+    if: needs.resolve.outputs.build == 'true'
+    runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    permissions:
+      contents: read
+      packages: write
+    timeout-minutes: 300
+    outputs:
+      skipped: ${{ steps.check.outputs.skip }}
+      image: ${{ steps.pin.outputs.image }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          submodules: true
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check whether another run pushed it
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ needs.resolve.outputs.image }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          rc=0
+          .github/bin/dependency-image-registry exists "$IMAGE" || rc=$?
+          (( rc != 2 )) || exit 1
+          if (( rc == 0 )) && [[ "$FORCE" != true ]]; then
+            echo "$IMAGE already exists"
+            echo "skip=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >>"$GITHUB_OUTPUT"
+          fi
+          docker logout ghcr.io
+
+      - name: Free disk space
+        if: steps.check.outputs.skip != 'true'
+        uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be # v1.3.1
+        with:
+          tool-cache: false
+          large-packages: false
+          docker-images: false
+          swap-storage: false
+
+      - name: Build and push
+        if: steps.check.outputs.skip != 'true'
+        uses: ./.github/actions/build-dependency-image
+        with:
+          context: presto-native-execution
+          image: ${{ needs.resolve.outputs.name }}:${{ needs.resolve.outputs.tag }}
+          arch: ${{ inputs.arch }}
+          inputs-hash: ${{ needs.resolve.outputs.tag }}
+          revision: ${{ github.sha }}
+          push: 'true'
+          registry-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pin the image
+        id: pin
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ needs.resolve.outputs.image }}
+        run: |
+          pinned="$(.github/bin/dependency-image-registry pin "$IMAGE")"
+          echo "image=$pinned" >>"$GITHUB_OUTPUT"
+
+  manifest:
+    needs: [resolve, build]
+    # Also after a skipped build: the arch image may exist without the index.
+    if: always() && inputs.manifest && needs.resolve.result == 'success' && needs.build.result != 'failure' && needs.build.result != 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/bin
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create the multi-arch image
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ needs.resolve.outputs.name }}:${{ needs.resolve.outputs.tag }}
+        run: |
+          registry=.github/bin/dependency-image-registry
+          # The per-arch images passed check-size when they were pushed.
+          "$registry" exists "$IMAGE-amd64"
+          "$registry" exists "$IMAGE-arm64"
+          docker buildx imagetools create --tag "$IMAGE" "$IMAGE-amd64" "$IMAGE-arm64"

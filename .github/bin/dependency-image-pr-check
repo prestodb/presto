@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+
+# Decides whether a PR needs its own dependency image build for ARCH. Prints
+# tag=, artifact= and max_age= (the build's artifact or marker and how long
+# it counts, in minutes) and build=true|false for $GITHUB_OUTPUT; reasons go
+# to stderr.
+#
+# Usage: dependency-image-pr-check amd64|arm64 BASE
+#   BASE  the repository checked out at the PR's base commit. Its own tag
+#         script hashes it, so a PR that changes only the recipe still differs.
+# Env: PR_NUMBER, HEAD_REPO_ID, HEAD_BRANCH, plus what dependency-image-name,
+# -registry and -artifact-exists read.
+
+set -euo pipefail
+
+bin="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+arch="${1:-}"
+base="${2:-}"
+[[ "$arch" =~ ^(amd64|arm64)$ && -d "$base" ]] || { echo "usage: $0 amd64|arm64 BASE" >&2; exit 2; }
+: "${PR_NUMBER:?}" "${HEAD_REPO_ID:?}" "${HEAD_BRANCH:?}"
+
+name="$("$bin/dependency-image-name")"
+tag="$("$bin/dependency-image-tag")"
+if [[ "$arch" == amd64 ]]; then
+  refs=("$name:$tag-amd64" "$name-pr:pr$PR_NUMBER-$tag-amd64")
+  # Publish may still be pushing an earlier run's artifact; after 90 minutes
+  # (its timeout plus queueing) assume it failed and build again.
+  artifact="dependency-image-pr$PR_NUMBER-$tag-amd64"
+  max_age=90
+else
+  refs=("$name:$tag-arm64")
+  artifact="dependency-image-pr$PR_NUMBER-$tag-arm64-built"
+  max_age=10080
+fi
+echo "tag=$tag"
+echo "artifact=$artifact"
+echo "max_age=$max_age"
+
+if [[ -x "$base/.github/bin/dependency-image-tag" ]]; then
+  base_tag="$("$base/.github/bin/dependency-image-tag")"
+else
+  echo "The base has no dependency-image-tag yet" >&2
+  base_tag=""
+fi
+
+no_build() {
+  echo "$*" >&2
+  echo "build=false"
+  exit 0
+}
+
+# 0 if present, 1 if missing; anything else is an error.
+present() {
+  local rc=0
+  "$@" || rc=$?
+  (( rc < 2 )) || exit 1
+  return "$rc"
+}
+
+# Master builds images for inputs it already has and re-runs blocked PRs.
+[[ "$tag" != "$base_tag" ]] || no_build "This PR doesn't change the dependency image inputs ($tag)"
+
+for ref in "${refs[@]}"; do
+  if present "$bin/dependency-image-registry" exists "$ref"; then
+    no_build "$ref exists, nothing to build"
+  fi
+done
+if present "$bin/dependency-image-artifact-exists" "$artifact" "$HEAD_REPO_ID" "$HEAD_BRANCH" "$max_age"; then
+  no_build "An earlier run for this PR uploaded $artifact"
+fi
+echo "build=true"

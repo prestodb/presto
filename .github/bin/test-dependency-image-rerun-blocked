@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+
+# Tests for dependency-image-rerun-blocked with a stub gh.
+
+set -euo pipefail
+
+script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/dependency-image-rerun-blocked"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+failures=0
+
+fail() {
+  echo "FAIL: $*" >&2
+  failures=$((failures + 1))
+}
+
+mkdir -p "$work/bin"
+# api: answers from $work/<path with / as _>[_<head>].json, applying --jq.
+# run rerun: logs the id, failing for ids listed in $work/rerun-fails.
+cat >"$work/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+if [[ "$1" == run ]]; then
+  [[ " $* " == *" --failed "* ]] || { echo "rerun without --failed" >&2; exit 3; }
+  if grep -qx "$3" "$STUB_DIR/rerun-fails" 2>/dev/null; then
+    exit 1
+  fi
+  echo "$3" >>"$STUB_DIR/reruns"
+  exit 0
+fi
+args=("$@")
+path=""
+head=""
+filter="."
+for ((i = 1; i < ${#args[@]}; i++)); do
+  case "${args[i]}" in
+    --jq) filter="${args[i + 1]}"; i=$((i + 1)) ;;
+    --paginate) ;;
+    --method) i=$((i + 1)) ;;
+    -f)
+      [[ "${args[i + 1]}" != head=* ]] || head="_${args[i + 1]#head=}"
+      i=$((i + 1))
+      ;;
+    *) [[ -n "$path" ]] || path="${args[i]}" ;;
+  esac
+done
+# The jobs list must ask for the latest attempt only.
+[[ "$path" != */jobs* || "$path" == *filter=latest* ]] || { echo "jobs without filter=latest" >&2; exit 3; }
+key="$(echo "${path%%\?*}$head" | tr '/:' '__')"
+jq -c "$filter" "$STUB_DIR/$key.json"
+STUB
+chmod +x "$work/bin/gh"
+
+run() {
+  local id="$1" branch="$2" created="$3" conclusion="$4"
+  jq -n --argjson id "$id" --arg b "$branch" --arg c "$created" --arg k "$conclusion" \
+    '{id: $id, head_branch: $b, head_repository: {full_name: "fork/presto", owner: {login: "fork"}},
+      created_at: $c, status: "completed", conclusion: $k}'
+}
+jobs() {
+  local id="$1" resolve="$2"
+  jq -n --arg r "$resolve" \
+    '{jobs: [{name: "dependency-image / resolve", conclusion: $r}, {name: "build-and-unit-test / x", conclusion: "skipped"}]}' \
+    >"$work/repos_o_r_actions_runs_${id}_jobs.json"
+}
+open_prs() {
+  local branch="$1" n="$2"
+  jq -n --argjson n "$n" '[range($n) | {number: .}]' >"$work/repos_o_r_pulls_fork_$branch.json"
+}
+reruns() {
+  [[ ! -f "$work/reruns" ]] || tr '\n' ' ' <"$work/reruns"
+}
+blocked() {
+  rm -f "$work/reruns"
+  PATH="$work/bin:$PATH" STUB_DIR="$work" GITHUB_REPOSITORY=o/r "$script" "$@" >/dev/null 2>&1
+}
+
+# a: newest run failed at resolve -> re-run. b: newest run passed (an older
+# one failed) -> skip. c: failed elsewhere -> skip. d: resolve failed but
+# the PR is closed -> skip. e: resolve failed, re-run.
+{
+  run 1 a 2026-12-25T01:00:00Z failure
+  run 2 a 2026-12-25T02:00:00Z failure
+  run 3 b 2026-12-25T01:00:00Z failure
+  run 4 b 2026-12-25T02:00:00Z success
+  run 5 c 2026-12-25T02:00:00Z failure
+  run 6 d 2026-12-25T02:00:00Z failure
+  run 7 e 2026-12-25T02:00:00Z failure
+} | jq -s '{workflow_runs: .}' >"$work/repos_o_r_actions_workflows_prestocpp-native.yml_runs.json"
+for id in 1 2 3 6 7; do jobs "$id" failure; done
+jobs 5 success
+for b in a b c e; do open_prs "$b" 1; done
+open_prs d 0
+
+blocked || fail "the scan failed"
+[[ "$(reruns)" == "2 7 " ]] || fail "re-ran '$(reruns)', want '2 7 '"
+
+MAX_RERUNS=1 blocked || fail "the capped scan failed"
+[[ "$(reruns)" == "2 " ]] || fail "capped scan re-ran '$(reruns)', want '2 '"
+
+# One failed re-run doesn't stop the others, but fails the scan.
+echo 2 >"$work/rerun-fails"
+if blocked; then fail "a failed re-run did not fail the scan"; fi
+[[ "$(reruns)" == "7 " ]] || fail "after a failed re-run, re-ran '$(reruns)', want '7 '"
+rm "$work/rerun-fails"
+
+# Single-run mode re-runs only a run whose resolve failed.
+blocked 7 || fail "single run 7 failed"
+[[ "$(reruns)" == "7 " ]] || fail "single run 7 re-ran '$(reruns)'"
+blocked 5 || fail "single run 5 failed"
+[[ -z "$(reruns)" ]] || fail "single run 5 (test failure) was re-run"
+if blocked 'x; true'; then fail "a non-numeric run id was accepted"; fi
+
+if (( failures > 0 )); then
+  echo "$failures test(s) failed" >&2
+  exit 1
+fi
+echo "dependency-image-rerun-blocked: all tests passed"

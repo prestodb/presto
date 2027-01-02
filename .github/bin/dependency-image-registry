@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+
+# Registry queries for the dependency image.
+#   exists REF       exit 0 if REF exists, 1 if the registry says it doesn't,
+#                    2 on any other error (auth, network), so callers never
+#                    mistake an outage for a missing image.
+#   size REF [ARCH]  compressed size in bytes of REF's linux/ARCH image
+#                    (default amd64), summed over its layers.
+#   check-size REF [ARCH]
+#                    exit 1 if that size is over the budget below.
+#   pin REF          print REF as name@sha256:<digest>, so every job of a run
+#                    uses the same image even if the tag moves meanwhile.
+#   push LOCAL REF ARCH
+#   push-archive ARCHIVE REF ARCH
+#                    push a local image, or a `docker save` archive via skopeo
+#                    (no docker load, so its layers are never unpacked), as
+#                    REF-candidate; then copy it to REF only if it passes
+#                    check-size, so an oversize image never gets the tag CI
+#                    resolves.
+#
+# GHCR answers "denied" rather than "not found" for a package that doesn't
+# exist yet; with GH_TOKEN set, exists asks the packages API which it is.
+
+set -euo pipefail
+
+# About 10% over the first deps-* amd64 image with CUDA 13.3: 4.01 GB via
+# docker push, 4.11 GB via skopeo, whose gzip compresses less.
+max_bytes=4500000000
+
+die() {
+  echo "dependency-image-registry: $*" >&2
+  exit 2
+}
+
+raw() {
+  docker buildx imagetools inspect --raw "$1"
+}
+
+command -v docker >/dev/null || die "docker is not installed"
+command -v jq >/dev/null || die "jq is not installed"
+
+cmd="${1:-}"
+ref="${2:-}"
+[[ -n "$ref" ]] || die "usage: $0 exists|size REF [ARCH]"
+
+case "$cmd" in
+  exists)
+    if err="$(raw "$ref" 2>&1 >/dev/null)"; then
+      exit 0
+    # Only the registry's own answers count as missing. buildx reports a
+    # missing tag as "<ref>: not found".
+    elif grep -qE ": not found$|MANIFEST_UNKNOWN|manifest unknown|NAME_UNKNOWN|name unknown" <<<"$err"; then
+      exit 1
+    elif grep -qiE 'denied|403' <<<"$err" && [[ "$ref" =~ ^ghcr\.io/([^/]+)/([^:@]+)[:@] ]]; then
+      owner="${BASH_REMATCH[1]}"
+      package="${BASH_REMATCH[2]}"
+      [[ -n "${GH_TOKEN:-}" ]] || die "cannot query $ref, and GH_TOKEN is unset so the package can't be checked: $err"
+      type="$(gh api "users/$owner" --jq .type)" || die "cannot look up $owner"
+      scope="users/$owner"
+      [[ "$type" != Organization ]] || scope="orgs/$owner"
+      if api_err="$(gh api "$scope/packages/container/${package//\//%2F}" 2>&1 >/dev/null)"; then
+        die "cannot query $ref although package $package exists: $err"
+      elif grep -q 'HTTP 404' <<<"$api_err"; then
+        exit 1
+      else
+        die "cannot query $ref or package $package: $err; $api_err"
+      fi
+    else
+      die "cannot query $ref: $err"
+    fi
+    ;;
+  size | check-size)
+    arch="${3:-amd64}"
+    manifest="$(raw "$ref")" || die "cannot query $ref"
+    if jq -e '.manifests' >/dev/null <<<"$manifest"; then
+      digest="$(jq -r --arg a "$arch" \
+        '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == $a)][0].digest // empty' \
+        <<<"$manifest")"
+      [[ -n "$digest" ]] || die "$ref has no linux/$arch image"
+      manifest="$(raw "${ref%:*}@$digest")" || die "cannot query ${ref%:*}@$digest"
+    fi
+    size="$(jq -e '[.layers[].size] | add' <<<"$manifest")" || die "$ref has no layers"
+    if [[ "$cmd" == size ]]; then
+      echo "$size"
+    elif (( size > max_bytes )); then
+      echo "dependency-image-registry: $ref linux/$arch is $size bytes compressed, over the $max_bytes budget" >&2
+      exit 1
+    else
+      echo "$ref linux/$arch: $size bytes compressed (budget $max_bytes)"
+    fi
+    ;;
+  pin)
+    digest="$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest}}' | jq -r '.digest // empty')" \
+      || die "cannot query $ref"
+    [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || die "no digest for $ref"
+    echo "${ref%:*}@$digest"
+    ;;
+  push | push-archive)
+    source_image="$2"
+    ref="${3:-}"
+    arch="${4:-}"
+    [[ -n "$ref" && -n "$arch" ]] || die "usage: $0 $cmd LOCAL|ARCHIVE REF ARCH"
+    candidate="$ref-candidate"
+    if [[ "$cmd" == push ]]; then
+      docker tag "$source_image" "$candidate" || die "cannot tag $source_image"
+      docker push "$candidate" || die "cannot push $candidate"
+    else
+      command -v skopeo >/dev/null || die "skopeo is not installed"
+      skopeo copy --quiet "docker-archive:$source_image" "docker://$candidate" || die "cannot push $candidate"
+    fi
+    rc=0
+    "$0" check-size "$candidate" "$arch" || rc=$?
+    (( rc == 0 )) || exit "$rc"
+    # A plain copy, not an index around it, so REF and the candidate are one
+    # package version.
+    docker buildx imagetools create --prefer-index=false --tag "$ref" "$candidate" || die "cannot tag $ref"
+    echo "Pushed $ref"
+    ;;
+  *)
+    die "unknown command: $cmd"
+    ;;
+esac
