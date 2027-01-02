@@ -84,6 +84,17 @@ SessionProperties::SessionProperties() {
       "false");
 
   addSessionProperty(
+      kParDoEnabled,
+      "Native Execution only. Runs CROSS JOIN UNNEST of a function registered "
+      "for ParDo on the ParDo operator, which emits bounded output batches "
+      "instead of building every unnested row of an input batch first. Other "
+      "UNNESTs are unchanged.",
+      BOOLEAN(),
+      false,
+      kParDoEnabledConfig,
+      "false");
+
+  addSessionProperty(
       kTaskNoProgressTimeoutMs,
       "Presto-on-Spark only. Maximum time without task progress in milliseconds. "
       "Zero disables the timeout. Defaults to the worker's "

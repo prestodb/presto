@@ -849,6 +849,17 @@ If this is true, then the unnest operator might split output for each input
 batch based on the output batch size control. Otherwise, it produces a single
 output for each input batch.
 
+``native_pardo_enabled``
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``boolean``
+* **Default value:** ``false``
+
+If this is true, then ``CROSS JOIN UNNEST`` of a function registered for ParDo
+runs on the ParDo operator, which emits bounded output batches instead of
+building every unnested row of an input batch first. Other ``UNNEST`` queries
+are unchanged.
+
 ``native_use_velox_geospatial_join``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

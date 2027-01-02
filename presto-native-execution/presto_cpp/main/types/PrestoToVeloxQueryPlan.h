@@ -265,7 +265,10 @@ class VeloxQueryPlanConverterBase {
       const std::shared_ptr<protocol::TableWriteInfo>& tableWriteInfo,
       const protocol::TaskId& taskId);
 
-  std::shared_ptr<const velox::core::UnnestNode> toVeloxQueryPlan(
+  /// Returns a ParDoNode instead of an UnnestNode when the native_pardo_enabled
+  /// session property is set and the UNNEST is of a function registered for
+  /// ParDo; see velox::exec::rewriteUnnestToParDo.
+  velox::core::PlanNodePtr toVeloxQueryPlan(
       const std::shared_ptr<const protocol::UnnestNode>& node,
       const std::shared_ptr<protocol::TableWriteInfo>& tableWriteInfo,
       const protocol::TaskId& taskId);

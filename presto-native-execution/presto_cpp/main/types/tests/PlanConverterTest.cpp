@@ -34,7 +34,9 @@
 #include "velox/exec/ExchangeTransportRegistry.h"
 #include "velox/exec/InMemoryExchangeClient.h"
 #include "velox/exec/OutputTransportRegistry.h"
+#include "velox/exec/ParDo.h"
 #include "velox/exec/tests/utils/TempDirectoryPath.h"
+#include "velox/functions/Macros.h"
 
 using namespace facebook::presto;
 using namespace facebook::velox;
@@ -208,6 +210,38 @@ std::shared_ptr<std::string> shuffleWriteInfo() {
       "{{\"rootPath\": \"{}\", \"numPartitions\": 10}}",
       exec::test::TempDirectoryPath::create()->getPath()));
 }
+// Emits 'count' rows (i, label).
+template <typename TExec>
+struct RepeatLabelFunction {
+  VELOX_DEFINE_FUNCTION_TYPES(TExec);
+
+  void call(
+      out_type<Array<Row<int64_t, Varchar>>>& out,
+      const int64_t& count,
+      const arg_type<Varchar>& label) {
+    for (int64_t i = 0; i < count; ++i) {
+      auto& row = out.add_item();
+      row.template get_writer_at<0>() = i;
+      row.template get_writer_at<1>().copy_from(label);
+    }
+  }
+};
+
+// Converts the plan node in 'fileName' with session properties 'configs'. The
+// plan's vectors come from 'pool', which must outlive the plan.
+core::PlanNodePtr toVeloxPlanNode(
+    const std::string& fileName,
+    std::unordered_map<std::string, std::string> configs,
+    memory::MemoryPool* pool) {
+  std::shared_ptr<protocol::PlanNode> prestoPlan =
+      json::parse(slurp(test::utils::getDataPath(fileName)));
+  auto queryCtx =
+      core::QueryCtx::create(nullptr, core::QueryConfig{std::move(configs)});
+  VeloxInteractiveQueryPlanConverter converter(queryCtx.get(), pool);
+  return converter.toVeloxQueryPlan(
+      prestoPlan, nullptr, "20201107_130540_00011_wrpkw.1.2.3");
+}
+
 } // namespace
 
 class PlanConverterTest : public ::testing::Test {
@@ -512,6 +546,59 @@ TEST_F(PlanConverterTest, transportTypeEdgeAgreement) {
   ASSERT_EQ(
       disabledPartitionedOutput->transportKind(),
       core::TransportKind::kInMemory);
+}
+
+// SELECT id, index, label_0 FROM t
+// CROSS JOIN UNNEST(repeat_label(count, label)) AS u(index, label_0)
+// Presto plans one UNNEST output per field of the unnested ROW.
+TEST_F(PlanConverterTest, unnestFunctionRunsOnParDo) {
+  exec::registerArrayFunctionParDo<
+      RepeatLabelFunction,
+      Row<int64_t, Varchar>,
+      int64_t,
+      Varchar>("presto.default.repeat_label");
+
+  auto pool = memory::deprecatedAddDefaultLeafMemoryPool();
+  const auto parDo =
+      std::dynamic_pointer_cast<const core::ParDoNode>(toVeloxPlanNode(
+          "UnnestFunction.json",
+          {{SessionProperties::kParDoEnabledConfig, "true"}},
+          pool.get()));
+  ASSERT_NE(parDo, nullptr);
+  EXPECT_EQ(parDo->functionName(), "presto.default.repeat_label");
+  EXPECT_EQ(
+      parDo->outputType()->names(),
+      (std::vector<std::string>{"id", "index", "label_0"}));
+  EXPECT_NE(
+      std::dynamic_pointer_cast<const core::ValuesNode>(parDo->sources()[0]),
+      nullptr);
+}
+
+// Same query with the unnested ROW as one output column, as legacy UNNEST
+// plans it.
+TEST_F(PlanConverterTest, unnestFunctionRowColumn) {
+  exec::registerArrayFunctionParDo<
+      RepeatLabelFunction,
+      Row<int64_t, Varchar>,
+      int64_t,
+      Varchar>("presto.default.repeat_label");
+  auto pool = memory::deprecatedAddDefaultLeafMemoryPool();
+  const std::vector<std::string> names{"id", "row"};
+
+  // Without the session property the plan keeps the UNNEST.
+  const auto unnest = std::dynamic_pointer_cast<const core::UnnestNode>(
+      toVeloxPlanNode("UnnestFunctionRowColumn.json", {}, pool.get()));
+  ASSERT_NE(unnest, nullptr);
+  EXPECT_EQ(unnest->outputType()->names(), names);
+
+  const auto parDo =
+      std::dynamic_pointer_cast<const core::ParDoNode>(toVeloxPlanNode(
+          "UnnestFunctionRowColumn.json",
+          {{SessionProperties::kParDoEnabledConfig, "true"}},
+          pool.get()));
+  ASSERT_NE(parDo, nullptr);
+  EXPECT_EQ(parDo->outputType()->names(), names);
+  EXPECT_TRUE(parDo->outputType()->equivalent(*unnest->outputType()));
 }
 
 // IndexSourceNode is converted to a TableScanNode with the same output type

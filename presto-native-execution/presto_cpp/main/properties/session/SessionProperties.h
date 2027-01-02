@@ -34,6 +34,14 @@ class SessionProperties : public SessionPropertiesProvider {
   static constexpr const char* kCudfExchangeEnabled =
       "native_cudf_exchange_enabled";
 
+  /// Whether CROSS JOIN UNNEST of a function registered for ParDo runs on the
+  /// ParDo operator, which emits bounded output batches instead of building
+  /// every unnested row of an input batch first.
+  static constexpr const char* kParDoEnabled = "native_pardo_enabled";
+
+  /// Query-config key kParDoEnabled maps to. Read by the plan converter.
+  static constexpr const char* kParDoEnabledConfig = "pardo_enabled";
+
   /// Velox query-config key kCudfExchangeEnabled maps to. Deliberately NOT
   /// cuDF's own "cudf.exchange": that one is a worker-level switch read once at
   /// registerCudf() to decide whether the UCX transports are registered at all,
