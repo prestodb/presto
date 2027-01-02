@@ -12,75 +12,43 @@
 # limitations under the License.
 #
 
-#
-# Presto documentation build configuration file
-#
-
 import os
+import re
 import sys
-import xml.dom.minidom
+from pathlib import Path
 
 sys.dont_write_bytecode = True
-sys.path.insert(0, os.path.abspath("ext"))
 
+SPHINX_DIR = Path(__file__).resolve().parent
+REPO_URL = "https://github.com/prestodb/presto"
 
-def child_node(node, name):
-    for i in node.childNodes:
-        if (i.nodeType == i.ELEMENT_NODE) and (i.tagName == name):
-            return i
-    return None
-
-
-def node_text(node):
-    return node.childNodes[0].data
-
-
-def maven_version(pom):
-    dom = xml.dom.minidom.parse(pom)
-    project = dom.childNodes[0]
-
-    version = child_node(project, "version")
-    if version:
-        return node_text(version)
-
-    parent = child_node(project, "parent")
-    version = child_node(parent, "version")
-    return node_text(version)
+sys.path.insert(0, str(SPHINX_DIR / "ext"))
 
 
 def get_version():
-    presto_version = os.environ.get("PRESTO_VERSION", "").strip()
-    return presto_version or maven_version("../../../pom.xml")
+    if presto_version := os.environ.get("PRESTO_VERSION", "").strip():
+        return presto_version
+    pom = (SPHINX_DIR.parents[2] / "pom.xml").read_text()
+    if match := re.search(r"<artifactId>presto-root</artifactId>\s*<version>([^<]+)</version>", pom):
+        return match.group(1).strip()
+    raise ValueError("Could not determine Presto version!")
 
-# -- General configuration -----------------------------------------------------
 
-
-needs_sphinx = "8.2.1"
-
-extensions = [
-    "sphinx_immaterial",
-    "download",
-    "issue",
-    "pr",
-    "sphinx.ext.autosectionlabel"
-]
-
-copyright = "The Presto Foundation. All rights reserved. Presto is a registered trademark of LF Projects, LLC"
-
-templates_path = ["_templates"]
-
-source_suffix = ".rst"
+# -- Project information -------------------------------------------------------
 
 project = "Presto"
-
-# Set Author blank to avoid default value of "unknown"
-author = ""
-
+author = "" # Leave blank to avoid Sphinx's default "Author name not set"
+copyright = "The Presto Foundation. All rights reserved. Presto is a registered trademark of LF Projects, LLC"
 version = get_version()
 release = version
 
-exclude_patterns = ["_build"]
+# -- General configuration -----------------------------------------------------
 
+needs_sphinx = "9.2.0"
+
+templates_path = ["_templates"]
+
+primary_domain = "js" # Use the JS domain so unprefixed ".. function::" directives accept SQL/HTTP signatures
 highlight_language = "sql"
 
 rst_epilog = f"""
@@ -89,39 +57,45 @@ rst_epilog = f"""
 .. |presto_flight_shim_release| replace:: ``presto-flight-shim-{release}``
 """
 
-# "xelatex" natively supports Unicode
-latex_engine = "xelatex"
+# -- Extension configuration ---------------------------------------------------
+
+extensions = [
+    "sphinx.ext.autosectionlabel",
+    "sphinx.ext.extlinks",
+    "sphinx_immaterial",
+    "download",
+]
 
 autosectionlabel_prefix_document = True
+
+extlinks = {
+    "issue": (f"{REPO_URL}/issues/%s", "#%s"),
+    "pr": (f"{REPO_URL}/pull/%s", "#%s"),
+}
+
+object_description_options = [
+    (
+        "js:.*",
+        {
+            "toc_icon_class": None,
+            "include_fields_in_toc": False,
+        },
+    ),
+]
 
 # -- Options for HTML output ---------------------------------------------------
 
 html_theme = "sphinx_immaterial"
-
-# Set link name generated in the top bar.
 html_title = f"{project} {release} Documentation"
 html_logo = "images/logo.png"
 html_favicon = "images/favicon.ico"
-
-html_static_path = ["."]
-
-# Set the primary domain to js because if left as the default python
-# the theme errors when functions are not available in a python module
-primary_domain = "js"
-
 html_show_sphinx = False
-
-object_description_options = [
-    ("js:.*", dict(toc_icon_class=None, include_fields_in_toc=False)),
-]
+html_copy_source = False
 
 html_theme_options = {
-
-    # Set your GA account ID to enable tracking
-    "analytics": {
-        "provider": "google",
-        "property": "G-K7GB6F0LBZ"
-    },
+    "repo_url": REPO_URL,
+    "repo_name": project,
+    "edit_uri": "blob/master/presto-docs/src/main/sphinx",
     "features": [
         "toc.follow",
         "toc.sticky",
@@ -136,7 +110,7 @@ html_theme_options = {
             "toggle": {
                 "icon": "material/toggle-switch-off-outline",
                 "name": "Switch to dark mode",
-            }
+            },
         },
         {
             "media": "(prefers-color-scheme: dark)",
@@ -146,18 +120,22 @@ html_theme_options = {
             "toggle": {
                 "icon": "material/toggle-switch",
                 "name": "Switch to light mode",
-            }
+            },
         },
     ],
-    "edit_uri": "blob/master/presto-docs/src/main/sphinx",
-    "repo_url": "https://github.com/prestodb/presto",
-    "repo_name": "Presto",
-    # If true, TOC entries that are not ancestors of the current page are collapsed
-    "globaltoc_collapse": True,
     "social": [
         {
             "icon": "fontawesome/brands/github",
-            "link": "https://github.com/prestodb/presto",
+            "link": REPO_URL,
         },
     ],
+    "analytics": {
+        "provider": "google",
+        "property": "G-K7GB6F0LBZ",
+    },
 }
+
+# -- Options for LaTeX output --------------------------------------------------
+
+# "xelatex" natively supports Unicode
+latex_engine = "xelatex"
