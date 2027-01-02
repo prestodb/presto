@@ -654,6 +654,15 @@ SessionProperties::SessionProperties() {
       std::to_string(c.spillPrefixSortEnabled()));
 
   addSessionProperty(
+      kSpillParallelMergeEnabled,
+      "Enable pipelined parallel gatherCopy batches during ExternalSorter spill "
+      "merge when a spill executor is configured.",
+      BOOLEAN(),
+      false,
+      QueryConfig::kSpillParallelMergeEnabled,
+      util::boolToLowerCaseString(c.spillParallelMergeEnabled()));
+
+  addSessionProperty(
       kPrefixSortNormalizedKeyMaxBytes,
       "Maximum number of bytes to use for the normalized key in prefix-sort. "
       "Use 0 to disable prefix-sort.",

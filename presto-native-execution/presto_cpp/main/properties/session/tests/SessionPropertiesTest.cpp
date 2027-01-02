@@ -162,6 +162,8 @@ TEST_F(SessionPropertiesTest, validateMapping) {
        core::QueryConfig::kMaxLocalExchangePartitionCount},
       {SessionProperties::kSpillPrefixSortEnabled,
        core::QueryConfig::kSpillPrefixSortEnabled},
+      {SessionProperties::kSpillParallelMergeEnabled,
+       core::QueryConfig::kSpillParallelMergeEnabled},
       {SessionProperties::kPrefixSortNormalizedKeyMaxBytes,
        core::QueryConfig::kPrefixSortNormalizedKeyMaxBytes},
       {SessionProperties::kPrefixSortMinRows,

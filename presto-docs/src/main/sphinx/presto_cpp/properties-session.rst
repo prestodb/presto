@@ -490,6 +490,15 @@ Enable the prefix sort or fallback to std::sort in spill. The prefix sort is
 faster than std::sort but requires the memory to build normalized prefix
 keys, which might have potential risk of running out of server memory.
 
+``native_spill_parallel_merge_enabled``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``boolean``
+* **Default value:** ``true``
+
+Enable pipelined parallel ``gatherCopy`` batches during ``ExternalSorter``
+spill merge when a spill executor is configured.
+
 ``native_prefixsort_normalized_key_max_bytes``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

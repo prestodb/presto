@@ -364,6 +364,11 @@ class SessionProperties : public SessionPropertiesProvider {
   static constexpr const char* kSpillPrefixSortEnabled =
       "native_spill_prefixsort_enabled";
 
+  /// Enable pipelined parallel gatherCopy batches during ExternalSorter spill
+  /// merge when a spill executor is configured.
+  static constexpr const char* kSpillParallelMergeEnabled =
+      "native_spill_parallel_merge_enabled";
+
   /// Maximum number of bytes to use for the normalized key in prefix-sort. Use
   /// 0 to disable prefix-sort.
   static constexpr const char* kPrefixSortNormalizedKeyMaxBytes =
