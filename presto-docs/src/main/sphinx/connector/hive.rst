@@ -208,7 +208,7 @@ Property Name                                            Description            
                                                          on write. See `Table Statistics <#table-statistics>`__ for
                                                          details.
 
-``hive.s3select-pushdown.enabled``                       Enable query pushdown to AWS S3 Select service.              ``false``
+``hive.s3select-pushdown.enabled``                       Enable S3 Select pushdown.                                   ``false``
 
 ``hive.s3select-pushdown.max-connections``               Maximum number of simultaneously open connections to S3 for    500
                                                          S3SelectPushdown.
@@ -277,17 +277,45 @@ Hive Session Properties
 ======================================================== ============================================================ ============
 Property Name                                            Description                                                  Default
 ======================================================== ============================================================ ============
+``collect_column_statistics_on_write``                   Enable automatic column level statistics
+                                                         collection on write. The default is set by
+                                                         the ``hive.collect-column-statistics-on-write``
+                                                         configuration property. See `Table Statistics`_
+                                                         for details.                                                 ``false``
 ``native_max_target_file_size``                          Native Execution only. Maximum target file size. When a      ``0B``
                                                          file exceeds this size during writing, the writer will
                                                          close the current file and start writing to a new file.
                                                          Zero means no limit.
 
+``orc_use_column_names``                                 Enable accessing ORC columns by name in the
+                                                         ORC file metadata, instead of their ordinal
+                                                         position. The default is set by the
+                                                         ``hive.orc.use-column-names`` configuration
+                                                         property.                                                    ``false``
+``parquet_use_column_names``                             Enable accessing Parquet columns by name in the
+                                                         Parquet file metadata, instead of their ordinal
+                                                         position. The default is set by the
+                                                         ``hive.parquet.use-column-names`` configuration
+                                                         property.                                                    ``false``
+``parquet_writer_version``                               Parquet writer version. Supported values are
+                                                         ``PARQUET_1_0`` and ``PARQUET_2_0``. The default
+                                                         is set by the ``hive.parquet.writer.version``
+                                                         configuration property.                                      ``PARQUET_1_0``
+``quick_stats_enabled``                                  Enable quick stats for Hive tables. See
+                                                         `Table Statistics`_ for details.                             ``false``
+``quick_stats_estimate_ndv_stat``                        Estimate the number of distinct values (NDV)
+                                                         statistic in quick stats. Only applicable when
+                                                         ``quick_stats_enabled`` is enabled.                          ``false``
+``quick_stats_inline_build_timeout``                     Timeout for building quick stats inline during
+                                                         query planning. Only applicable when
+                                                         ``quick_stats_enabled`` is enabled.                          ``60s``
 ``read_null_for_out_of_bounds_timestamp``                Read an ORC or DWRF timestamp that falls outside the         ``false``
                                                          supported range as ``NULL`` instead of failing the query.
                                                          The default is set by the
                                                          ``hive.read-null-for-out-of-bounds-timestamp``
                                                          configuration property, which also describes caveats.
                                                          Not supported by native execution.
+``s3_select_pushdown_enabled``                            Enable S3 Select pushdown.                                   ``false``
 ======================================================== ============================================================ ============
 
 Avro Configuration Properties
