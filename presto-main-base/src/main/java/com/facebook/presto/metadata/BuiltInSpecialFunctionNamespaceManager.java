@@ -20,6 +20,7 @@ import com.facebook.presto.common.block.BlockEncodingSerde;
 import com.facebook.presto.common.function.SqlFunctionResult;
 import com.facebook.presto.common.type.Type;
 import com.facebook.presto.common.type.TypeManager;
+import com.facebook.presto.common.type.TypeSignature;
 import com.facebook.presto.common.type.UserDefinedType;
 import com.facebook.presto.spi.PrestoException;
 import com.facebook.presto.spi.function.AggregationFunctionImplementation;
@@ -47,7 +48,9 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
 
+import static com.facebook.presto.metadata.SignatureBinder.applyBoundVariables;
 import static com.facebook.presto.spi.function.FunctionKind.AGGREGATE;
 import static com.facebook.presto.spi.function.FunctionKind.SCALAR;
 import static com.google.common.base.Preconditions.checkArgument;
@@ -86,7 +89,7 @@ public abstract class BuiltInSpecialFunctionNamespaceManager
         specializedAggregationCache = CacheBuilder.newBuilder()
                 .maximumSize(1000)
                 .expireAfterWrite(1, HOURS)
-                .build(CacheLoader.from(key -> (sqlInvokedFunctionToAggregationImplementation((SqlInvokedFunction) key.getFunction(), functionAndTypeManager))));
+                .build(CacheLoader.from(key -> (sqlInvokedFunctionToAggregationImplementation((SqlInvokedFunction) key.getFunction(), key.getBoundVariables(), functionAndTypeManager))));
     }
 
     @Override
@@ -238,22 +241,33 @@ public abstract class BuiltInSpecialFunctionNamespaceManager
         this.functions = new FunctionMap(this.functions, aggregateFunctions);
     }
 
+    /**
+     * A signature declared over type or long variables is resolved from the bound variables of the
+     * call, because a variable is not a type: resolving {@code T} or {@code decimal(p,s)} directly
+     * fails. The variables are bound by the time an implementation is asked for, so binding them here
+     * is what lets such a function have an implementation at all. The check is on what was bound, not
+     * on the declared constraints, because a long variable such as a decimal's precision is bound
+     * without a declared constraint. A signature without variables is resolved directly, as before.
+     */
     private AggregationFunctionImplementation sqlInvokedFunctionToAggregationImplementation(
             SqlInvokedFunction function,
-            TypeManager typeManager)
+            BoundVariables boundVariables,
+            FunctionAndTypeManager functionAndTypeManager)
     {
         checkArgument(
                 function.getAggregationMetadata().isPresent(),
                 "Need aggregationMetadata to get aggregation function implementation");
 
         AggregationFunctionMetadata aggregationMetadata = function.getAggregationMetadata().get();
-        List<Type> parameters = function.getSignature().getArgumentTypes().stream().map(
-                (typeManager::getType)).collect(toImmutableList());
+        Signature signature = function.getSignature();
+        Function<TypeSignature, Type> resolve = boundVariables.getTypeVariables().isEmpty() && boundVariables.getLongVariables().isEmpty()
+                ? functionAndTypeManager::getType
+                : typeSignature -> applyBoundVariables(functionAndTypeManager, typeSignature, boundVariables);
         return new SqlInvokedAggregationFunctionImplementation(
-                typeManager.getType(aggregationMetadata.getIntermediateType()),
-                typeManager.getType(function.getSignature().getReturnType()),
+                resolve.apply(aggregationMetadata.getIntermediateType()),
+                resolve.apply(signature.getReturnType()),
                 aggregationMetadata.isOrderSensitive(),
-                parameters);
+                signature.getArgumentTypes().stream().map(resolve).collect(toImmutableList()));
     }
 
     protected Collection<? extends SqlFunction> getFunctionsFromDefaultNamespace()
