@@ -89,6 +89,7 @@ public class NativeWorkerSessionPropertyProvider
     public static final String NATIVE_QUERY_TRACE_SHARD_ID = "native_query_trace_shard_id";
     public static final String NATIVE_MAX_LOCAL_EXCHANGE_PARTITION_COUNT = "native_max_local_exchange_partition_count";
     public static final String NATIVE_SPILL_PREFIXSORT_ENABLED = "native_spill_prefixsort_enabled";
+    public static final String NATIVE_SPILL_PARALLEL_MERGE_ENABLED = "native_spill_parallel_merge_enabled";
     public static final String NATIVE_PREFIXSORT_NORMALIZED_KEY_MAX_BYTES = "native_prefixsort_normalized_key_max_bytes";
     public static final String NATIVE_PREFIXSORT_MIN_ROWS = "native_prefixsort_min_rows";
     public static final String NATIVE_PREFIXSORT_MAX_STRING_PREFIX_LENGTH = "native_prefixsort_max_string_prefix_length";
@@ -468,6 +469,12 @@ public class NativeWorkerSessionPropertyProvider
                                 "The prefix sort is faster than std::sort but requires the memory to build normalized " +
                                 "prefix keys, which might have potential risk of running out of server memory.",
                         false,
+                        !nativeExecution),
+                booleanProperty(
+                        NATIVE_SPILL_PARALLEL_MERGE_ENABLED,
+                        "Enable pipelined parallel gatherCopy batches during ExternalSorter spill merge " +
+                                "when a spill executor is configured.",
+                        true,
                         !nativeExecution),
                 integerProperty(
                         NATIVE_PREFIXSORT_NORMALIZED_KEY_MAX_BYTES,

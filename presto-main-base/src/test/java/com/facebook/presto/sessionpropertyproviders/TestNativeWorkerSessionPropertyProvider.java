@@ -23,6 +23,7 @@ import static com.facebook.presto.sessionpropertyproviders.NativeWorkerSessionPr
 import static com.facebook.presto.sessionpropertyproviders.NativeWorkerSessionPropertyProvider.NATIVE_PREFIXSORT_PACKED_PREFIX_ENABLED;
 import static com.facebook.presto.sessionpropertyproviders.NativeWorkerSessionPropertyProvider.NATIVE_RPC_CONGESTION_ASYNC_GROWTH_MAX_WINDOW;
 import static com.facebook.presto.sessionpropertyproviders.NativeWorkerSessionPropertyProvider.NATIVE_RPC_CONGESTION_BATCH_START_WINDOW;
+import static com.facebook.presto.sessionpropertyproviders.NativeWorkerSessionPropertyProvider.NATIVE_SPILL_PARALLEL_MERGE_ENABLED;
 import static com.facebook.presto.sessionpropertyproviders.NativeWorkerSessionPropertyProvider.NATIVE_SPILL_PREFIXSORT_MAX_BYTES;
 import static com.facebook.presto.sessionpropertyproviders.NativeWorkerSessionPropertyProvider.NATIVE_TASK_NO_PROGRESS_TIMEOUT_MS;
 import static com.facebook.presto.spi.StandardErrorCode.INVALID_SESSION_PROPERTY;
@@ -148,5 +149,19 @@ public class TestNativeWorkerSessionPropertyProvider
                 .orElseThrow(() -> new AssertionError("Property is not registered"));
         assertEquals(packedPrefix.getDefaultValue(), true);
         assertEquals(packedPrefix.decode(false), false);
+    }
+
+    @Test
+    public void testSpillParallelMergeEnabledRegistered()
+    {
+        NativeWorkerSessionPropertyProvider provider = new NativeWorkerSessionPropertyProvider(
+                new FeaturesConfig().setNativeExecutionEnabled(true));
+
+        PropertyMetadata<?> parallelMerge = provider.getSessionProperties().stream()
+                .filter(metadata -> metadata.getName().equals(NATIVE_SPILL_PARALLEL_MERGE_ENABLED))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("Property is not registered"));
+        assertEquals(parallelMerge.getDefaultValue(), true);
+        assertEquals(parallelMerge.decode(false), false);
     }
 }
