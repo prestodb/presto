@@ -409,6 +409,30 @@ json getFunctionsMetadata(
     }
     const auto schema = parts[1];
     const auto function = parts[2];
+    // A scalar registered under an RPC function's published name evaluates the
+    // calls the planner does not move into an RPC node. The name is published
+    // once, as the RPC function, or the coordinator would never move any call.
+    // So the coordinator resolves calls against the RPC function's signatures
+    // only, and a scalar signature that is not among them is reported.
+    if (name == namespacePrefix + function && j.contains(function)) {
+      if (const auto rpcFunction =
+              velox::exec::rpc::AsyncRPCFunctionRegistry::find(function)) {
+        for (const auto* signature : entry.second) {
+          const bool declared = std::any_of(
+              rpcFunction->signatures.begin(),
+              rpcFunction->signatures.end(),
+              [&](const auto& rpcSignature) {
+                return *rpcSignature == *signature;
+              });
+          LOG_IF(WARNING, !declared)
+              << "Scalar function " << name << " has a signature that its RPC "
+              << "function does not declare exactly; the coordinator resolves "
+              << "calls against the RPC function's signatures only: "
+              << signature->toString();
+        }
+        continue;
+      }
+    }
     j[function] = buildScalarMetadata(name, schema, entry.second);
   }
 
