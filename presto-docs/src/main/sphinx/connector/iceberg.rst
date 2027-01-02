@@ -1139,6 +1139,48 @@ particular order over time. The ``$changelog`` table presents the history of
 changes to the table and makes the data available to process through a
 query.
 
+Changelog queries fail if any snapshot in the requested range contains delete
+files. To make partition deletes readable through the changelog, create a
+partitioned table using copy-on-write deletes. The example below deletes a
+single partition and returns the two deleted rows.
+
+.. code-block:: sql
+
+    CREATE SCHEMA iceberg.changelog_example;
+    CREATE TABLE iceberg.changelog_example.events (
+        id INTEGER,
+        event_date DATE
+    )
+    WITH (
+        format = 'PARQUET',
+        format_version = '2',
+        "write.delete.mode" = 'copy-on-write',
+        partitioning = ARRAY['event_date']
+    );
+
+    INSERT INTO iceberg.changelog_example.events VALUES
+        (1, DATE '2026-12-01'),
+        (2, DATE '2026-12-01');
+    INSERT INTO iceberg.changelog_example.events VALUES (3, DATE '2026-12-02');
+
+    DELETE FROM iceberg.changelog_example.events WHERE event_date = DATE '2026-12-01';
+
+    SELECT operation, rowdata.id AS id, rowdata.event_date AS event_date
+    FROM iceberg.changelog_example."events$changelog"
+    ORDER BY ordinal, id;
+
+.. code-block:: text
+
+     operation | id | event_date
+    -----------+----+------------
+     INSERT    |  3 | 2026-12-02
+     DELETE    |  1 | 2026-12-01
+     DELETE    |  2 | 2026-12-01
+
+Because the first insert creates the oldest snapshot—and the changelog starts
+after that snapshot by default—rows 1 and 2 appear only as deletes in the
+output above.
+
 The result of a changelog query always returns a static schema with four
 columns:
 
