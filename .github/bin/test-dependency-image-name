@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+
+# Tests for dependency-image-name.
+
+set -euo pipefail
+
+name="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/dependency-image-name"
+failures=0
+
+expect() {
+  local want="$1" got
+  shift
+  got="$(env -i PATH="$PATH" "$@" "$name" 2>/dev/null)" || got="error"
+  [[ "$got" == "$want" ]] || { echo "FAIL: $* gave '$got', want '$want'" >&2; failures=$((failures + 1)); }
+}
+
+expect ghcr.io/prestodb/presto-native-dependency GITHUB_REPOSITORY=prestodb/presto GITHUB_REPOSITORY_OWNER=prestodb
+expect ghcr.io/prestodb/presto-native-dependency GITHUB_REPOSITORY=Someone/presto GITHUB_REPOSITORY_OWNER=Someone
+expect ghcr.io/someone/presto-native-dependency GITHUB_REPOSITORY=Someone/presto GITHUB_REPOSITORY_OWNER=Someone DEPENDENCY_IMAGE_PUBLISH=true
+expect ghcr.io/prestodb/presto-native-dependency GITHUB_REPOSITORY=Someone/presto GITHUB_REPOSITORY_OWNER=Someone DEPENDENCY_IMAGE_PUBLISH=TRUE
+expect error GITHUB_REPOSITORY_OWNER=prestodb
+expect error GITHUB_REPOSITORY=prestodb/presto
+
+if (( failures > 0 )); then
+  echo "$failures test(s) failed" >&2
+  exit 1
+fi
+echo "dependency-image-name: all tests passed"

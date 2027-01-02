@@ -1,0 +1,91 @@
+name: prestocpp-native
+
+# Entry point for the Prestissimo build and test workflows. It resolves the
+# dependency image once, building it on master when its inputs changed, and
+# passes it to the called workflows, which run inside this run.
+
+on:
+  workflow_dispatch:
+    inputs:
+      force_dependency_image:
+        description: Rebuild and push the dependency image even if its tag exists.
+        type: boolean
+        default: false
+  schedule:
+    - cron: 30 0 * * * # Runs at 00:30 UTC daily on master(default) branch
+  pull_request: {}
+  push:
+    branches: [master]
+
+concurrency:
+  # Cancel superseded in-progress runs for the same PR/branch to save CI capacity.
+  # Master runs get a group of their own: a guessable one could be joined
+  # and cancelled by any workflow, a fork PR's included.
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/master' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
+permissions: {}
+
+jobs:
+  dependency-image:
+    # A push only publishes the image, so skip it where nothing publishes.
+    if: github.event_name != 'push' || github.repository == 'prestodb/presto' || vars.DEPENDENCY_IMAGE_PUBLISH == 'true'
+    uses: ./.github/workflows/prestocpp-dependency-image.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      arch: amd64
+      force: ${{ github.event_name == 'workflow_dispatch' && inputs.force_dependency_image }}
+
+  # The tests only need amd64. Where the image publishes, arm64 and the
+  # multi-arch tag follow when amd64 was just built, or nightly and on
+  # dispatch, so an arm64-only failure is retried once a day instead of on
+  # every merge.
+  dependency-image-arm64:
+    needs: dependency-image
+    if: >-
+      github.ref == 'refs/heads/master' && github.event_name != 'pull_request' &&
+      (github.repository == 'prestodb/presto' || vars.DEPENDENCY_IMAGE_PUBLISH == 'true') &&
+      (needs.dependency-image.outputs.built == 'true' || github.event_name != 'push')
+    uses: ./.github/workflows/prestocpp-dependency-image.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      arch: arm64
+      manifest: true
+      force: ${{ github.event_name == 'workflow_dispatch' && inputs.force_dependency_image }}
+
+  # PRs whose resolve failed while master's image for their inputs was
+  # missing have nothing else to wake them up.
+  rerun-blocked-prs:
+    needs: dependency-image
+    if: needs.dependency-image.outputs.built == 'true' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/bin
+
+      - name: Re-run PR runs that failed to resolve the image
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: .github/bin/dependency-image-rerun-blocked
+
+  build-and-unit-test:
+    # A push to master only publishes the dependency image; the tests run on
+    # PRs, nightly and on dispatch.
+    if: github.event_name != 'push'
+    needs: dependency-image
+    uses: ./.github/workflows/prestocpp-linux-build-and-unit-test.yml
+    permissions:
+      contents: read
+      pull-requests: read
+    with:
+      dependency_image: ${{ needs.dependency-image.outputs.image }}

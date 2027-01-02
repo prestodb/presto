@@ -1,15 +1,15 @@
 name: prestocpp-linux-build-and-unit-test
 
+# Called by prestocpp-native.yml, which resolves the dependency image and owns
+# the triggers and concurrency. A called workflow sees the caller's
+# github.workflow, so a concurrency group here would collide with its siblings.
 on:
-  workflow_dispatch: {}
-  schedule:
-    - cron: 30 0 * * * # Runs at 00:30 UTC daily on master(default) branch
-  pull_request: {}
-
-concurrency:
-  # Cancel superseded in-progress runs for the same PR/branch to save CI capacity; never cancel master.
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+  workflow_call:
+    inputs:
+      dependency_image:
+        description: Dependency image for the container jobs.
+        type: string
+        required: true
 
 jobs:
   changes:
@@ -19,11 +19,12 @@ jobs:
       pull-requests: read
     # Set job outputs to values from filter step
     outputs:
-      codechange: ${{ steps.filter.outputs.codechange }}
+      # Outside PRs there is no diff to filter (and no checkout for one).
+      codechange: ${{ github.event_name != 'pull_request' || steps.filter.outputs.codechange }}
     steps:
       # For pull requests it's not necessary to checkout the code
       - name: Run changes check for PRs
-        if: github.event_name != 'schedule'
+        if: github.event_name == 'pull_request'
         uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
         id: filter
         with:
@@ -35,9 +36,9 @@ jobs:
     runs-on: ubuntu-22.04
     needs: changes
     container:
-      image: prestodb/presto-native-dependency:0.300-202610051009-aa529216
+      image: ${{ inputs.dependency_image }}
     concurrency:
-      group: ${{ github.workflow }}-prestocpp-linux-build-test-${{ github.event.pull_request.number }}
+      group: ${{ github.workflow }}-prestocpp-linux-build-test-${{ github.event.pull_request.number || github.run_id }}
       cancel-in-progress: true
     env:
       CCACHE_DIR: "${{ github.workspace }}/ccache"
@@ -128,7 +129,7 @@ jobs:
     needs: [changes, prestocpp-linux-build-for-test]
     runs-on: ubuntu-22.04
     container:
-      image: prestodb/presto-native-dependency:0.300-202610051009-aa529216
+      image: ${{ inputs.dependency_image }}
       volumes:
         - /usr:/host_usr
         - /opt:/host_opt
@@ -253,7 +254,7 @@ jobs:
         storage-format: [PARQUET, DWRF]
         enable-sidecar: [true, false]
     container:
-      image: prestodb/presto-native-dependency:0.300-202610051009-aa529216
+      image: ${{ inputs.dependency_image }}
       volumes:
         - /usr:/host_usr
         - /opt:/host_opt
@@ -379,10 +380,10 @@ jobs:
         storage-format: [PARQUET, DWRF]
         enable-sidecar: ["true", "false"]
     concurrency:
-      group: ${{ github.workflow }}-prestocpp-linux-presto-on-spark-e2e-tests-${{ matrix.storage-format }}-${{ matrix.enable-sidecar }}-${{ github.event.pull_request.number }}
+      group: ${{ github.workflow }}-prestocpp-linux-presto-on-spark-e2e-tests-${{ matrix.storage-format }}-${{ matrix.enable-sidecar }}-${{ github.event.pull_request.number || github.run_id }}
       cancel-in-progress: true
     container:
-      image: prestodb/presto-native-dependency:0.300-202610051009-aa529216
+      image: ${{ inputs.dependency_image }}
       volumes:
         - /usr:/host_usr
         - /opt:/host_opt
@@ -495,12 +496,12 @@ jobs:
     needs: [changes, prestocpp-linux-build-for-test]
     runs-on: ubuntu-22.04
     container:
-      image: prestodb/presto-native-dependency:0.300-202610051009-aa529216
+      image: ${{ inputs.dependency_image }}
       volumes:
         - /usr:/host_usr
         - /opt:/host_opt
     concurrency:
-      group: ${{ github.workflow }}-prestocpp-linux-presto-sidecar-tests-${{ github.event.pull_request.number }}
+      group: ${{ github.workflow }}-prestocpp-linux-presto-sidecar-tests-${{ github.event.pull_request.number || github.run_id }}
       cancel-in-progress: true
     env:
       MAVEN_OPTS: -Xmx4G -XX:+ExitOnOutOfMemoryError
@@ -607,12 +608,12 @@ jobs:
     needs: [changes, prestocpp-linux-build-for-test]
     runs-on: ubuntu-22.04
     container:
-      image: prestodb/presto-native-dependency:0.300-202610051009-aa529216
+      image: ${{ inputs.dependency_image }}
       volumes:
         - /usr:/host_usr
         - /opt:/host_opt
     concurrency:
-      group: ${{ github.workflow }}-prestocpp-linux-presto-plan-checker-router-plugin-tests-${{ github.event.pull_request.number }}
+      group: ${{ github.workflow }}-prestocpp-linux-presto-plan-checker-router-plugin-tests-${{ github.event.pull_request.number || github.run_id }}
       cancel-in-progress: true
     env:
       MAVEN_OPTS: -Xmx4G -XX:+ExitOnOutOfMemoryError

@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+
+# Prints the dependency image repository, ghcr.io/<owner>/presto-native-dependency.
+# prestodb/presto publishes its own images; a fork publishes to its own owner
+# only with the DEPENDENCY_IMAGE_PUBLISH variable set to true, and otherwise
+# uses prestodb's, so fork CI needs no setup.
+#
+# Env: GITHUB_REPOSITORY, GITHUB_REPOSITORY_OWNER, DEPENDENCY_IMAGE_PUBLISH.
+
+set -euo pipefail
+
+[[ -n "${GITHUB_REPOSITORY:-}" && -n "${GITHUB_REPOSITORY_OWNER:-}" ]] \
+  || { echo "dependency-image-name: GITHUB_REPOSITORY and GITHUB_REPOSITORY_OWNER must be set" >&2; exit 1; }
+
+if [[ "$GITHUB_REPOSITORY" == prestodb/presto || "${DEPENDENCY_IMAGE_PUBLISH:-}" == true ]]; then
+  owner="$(tr '[:upper:]' '[:lower:]' <<<"$GITHUB_REPOSITORY_OWNER")"
+else
+  owner=prestodb
+fi
+echo "ghcr.io/$owner/presto-native-dependency"

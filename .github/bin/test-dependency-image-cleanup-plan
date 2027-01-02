@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+
+# Tests for dependency-image-cleanup-plan.
+
+set -euo pipefail
+
+plan="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/dependency-image-cleanup-plan"
+failures=0
+
+fail() {
+  echo "FAIL: $*" >&2
+  failures=$((failures + 1))
+}
+
+now=$(( $(date -u -j -f '%Y-%m-%dT%H:%M:%SZ' 2026-12-24T00:00:00Z +%s 2>/dev/null \
+  || date -u -d 2026-12-24T00:00:00Z +%s) ))
+
+version() {
+  local id="$1" updated="$2"
+  shift 2
+  local tags
+  tags="$(printf '%s\n' "$@" | jq -R . | jq -s 'map(select(length > 0))')"
+  jq -n --argjson id "$id" --arg u "$updated" --argjson t "$tags" \
+    '{id: $id, updated_at: $u, metadata: {container: {tags: $t}}}'
+}
+
+versions="$(jq -s . <<EOF2
+$(version 1 2026-12-23T10:00:00Z pr10-deps-aaaa pr10-deps-aaaa-amd64)
+$(version 2 2026-12-23T10:00:00Z pr11-deps-bbbb)
+$(version 3 2026-12-01T10:00:00Z pr10-deps-cccc)
+$(version 4 2026-12-20T10:00:00.123Z)
+$(version 5 2026-12-10T10:00:00Z)
+$(version 6 2026-11-01T10:00:00Z build-cache)
+$(version 7 2026-11-01T10:00:00Z pr11-deps-dddd latest)
+$(version 8 2026-12-23T10:00:00Z pr10-deps-eeee pr11-deps-eeee)
+$(version 9 2026-12-23T11:00:00Z pr11-deps-ffff-amd64)
+EOF2
+)"
+states='{"10":"open","11":"closed"}'
+out="$("$plan" "$states" "$now" <<<"$versions")"
+ids="$(cut -d' ' -f1 <<<"$out" | sort -n | tr '\n' ' ')"
+# 9 is closed but the newest version; 4 and 5 are untagged for days.
+[[ "$ids" == "2 3 4 5 " ]] || fail "deleted ids: '$ids', want '2 3 4 5 '"
+grep -q '^5 untagged' <<<"$out" || fail "untagged reason missing"
+fresh="$(jq -s . <<EOF2
+$(version 20 2026-12-23T12:00:00Z)
+$(version 21 2026-12-23T23:00:00Z pr10-deps-aaaa-amd64)
+EOF2
+)"
+[[ -z "$("$plan" "$states" "$now" <<<"$fresh")" ]] || fail "an untagged version younger than a day was deleted"
+grep -q '^2 .*PR #11 is closed' <<<"$out" || fail "closed PR reason missing"
+grep -q '^3 .*older than 14 days' <<<"$out" || fail "old open PR reason missing"
+
+# A PR number without a known state must stop the plan, not keep or delete.
+if "$plan" '{"10":"open"}' "$now" <<<"$versions" >/dev/null 2>&1; then
+  fail "missing PR state did not fail"
+fi
+if "$plan" >/dev/null 2>&1 </dev/null; then
+  fail "missing arguments did not fail"
+fi
+[[ -z "$("$plan" "$states" "$now" <<<'[]')" ]] || fail "empty package produced output"
+
+if (( failures > 0 )); then
+  echo "$failures test(s) failed" >&2
+  exit 1
+fi
+echo "dependency-image-cleanup-plan: all tests passed"

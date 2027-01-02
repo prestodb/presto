@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+
+# Tests for dependency-image-pr-check with stub sibling scripts.
+
+set -euo pipefail
+
+src="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/dependency-image-pr-check"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+failures=0
+
+fail() {
+  echo "FAIL: $*" >&2
+  failures=$((failures + 1))
+}
+
+mkdir -p "$work/bin" "$work/base/.github/bin" "$work/state"
+cp "$src" "$work/bin/"
+# The head's tag script prints deps-head, the base's its base-tag file.
+# exists and artifact-exists answer from files named after their argument.
+cat >"$work/bin/dependency-image-name" <<'STUB'
+#!/usr/bin/env bash
+echo ghcr.io/o/img
+STUB
+cat >"$work/bin/dependency-image-tag" <<'STUB'
+#!/usr/bin/env bash
+echo deps-head
+STUB
+cat >"$work/base/.github/bin/dependency-image-tag" <<'STUB'
+#!/usr/bin/env bash
+cat "$STATE/base-tag"
+STUB
+chmod +x "$work/base/.github/bin/dependency-image-tag"
+cat >"$work/bin/dependency-image-registry" <<'STUB'
+#!/usr/bin/env bash
+f="$STATE/$(echo "$2" | tr '/:' '__')"
+[[ -f "$f" ]] && exit "$(cat "$f")"
+exit 1
+STUB
+cat >"$work/bin/dependency-image-artifact-exists" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >>"$STATE/artifact-log"
+[[ -f "$STATE/$1" ]] && exit "$(cat "$STATE/$1")"
+exit 1
+STUB
+chmod +x "$work/bin/"*
+
+check() {
+  local want="$1" arch="$2" out rc=0
+  out="$(STATE="$work/state" PR_NUMBER=5 HEAD_REPO_ID=9 HEAD_BRANCH=b \
+    "$work/bin/dependency-image-pr-check" "$arch" "$work/base" 2>/dev/null)" || rc=$?
+  if [[ "$want" == error ]]; then
+    (( rc != 0 )) || fail "$arch: wanted an error, got '$out'"
+  elif (( rc != 0 )) || ! grep -qx "build=$want" <<<"$out" || ! grep -qx "tag=deps-head" <<<"$out"; then
+    fail "$arch: wanted build=$want, got rc $rc and '$(tr '\n' ' ' <<<"$out")'"
+  fi
+}
+reset() {
+  rm -f "$work/state/"*
+  echo deps-base >"$work/state/base-tag"
+}
+
+reset
+check true amd64
+check true arm64
+grep -qx "dependency-image-pr5-deps-head-amd64 9 b 90" "$work/state/artifact-log" || fail "amd64 artifact lookup"
+outputs() {
+  local arch="$1" artifact="$2" max_age="$3" out
+  out="$(STATE="$work/state" PR_NUMBER=5 HEAD_REPO_ID=9 HEAD_BRANCH=b "$work/bin/dependency-image-pr-check" "$arch" "$work/base" 2>/dev/null)"
+  grep -qx "artifact=$artifact" <<<"$out" || fail "$arch artifact output"
+  grep -qx "max_age=$max_age" <<<"$out" || fail "$arch max_age output"
+}
+outputs amd64 dependency-image-pr5-deps-head-amd64 90
+outputs arm64 dependency-image-pr5-deps-head-arm64-built 10080
+grep -qx "dependency-image-pr5-deps-head-arm64-built 9 b 10080" "$work/state/artifact-log" || fail "arm64 marker lookup"
+
+reset
+echo deps-head >"$work/state/base-tag"
+check false amd64
+check false arm64
+
+reset
+echo 0 >"$work/state/ghcr.io_o_img_deps-head-amd64"
+check false amd64
+check true arm64
+
+reset
+echo 0 >"$work/state/ghcr.io_o_img-pr_pr5-deps-head-amd64"
+check false amd64
+
+reset
+echo 0 >"$work/state/ghcr.io_o_img_deps-head-arm64"
+check true amd64
+check false arm64
+
+reset
+echo 0 >"$work/state/dependency-image-pr5-deps-head-amd64"
+check false amd64
+check true arm64
+
+reset
+echo 2 >"$work/state/ghcr.io_o_img_deps-head-amd64"
+check error amd64
+reset
+echo 2 >"$work/state/dependency-image-pr5-deps-head-arm64-built"
+check error arm64
+
+# A base from before this tooling existed counts as changed inputs.
+reset
+mv "$work/base/.github/bin/dependency-image-tag" "$work/tag"
+check true amd64
+mv "$work/tag" "$work/base/.github/bin/dependency-image-tag"
+# A failing base tag script fails the check.
+reset
+rm "$work/state/base-tag"
+check error amd64
+
+if STATE="$work/state" PR_NUMBER=5 HEAD_REPO_ID=9 HEAD_BRANCH=b \
+  "$work/bin/dependency-image-pr-check" riscv "$work/base" >/dev/null 2>&1; then
+  fail "an unknown arch was accepted"
+fi
+
+if (( failures > 0 )); then
+  echo "$failures test(s) failed" >&2
+  exit 1
+fi
+echo "dependency-image-pr-check: all tests passed"

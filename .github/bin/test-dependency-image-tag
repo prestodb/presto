@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+
+# Tests for dependency-image-tag against a throwaway build context.
+
+set -euo pipefail
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+failures=0
+
+# A copy of the tooling layout, so the recipe can be edited.
+mkdir -p "$work/tooling/bin" "$work/tooling/actions/build-dependency-image"
+cp "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/dependency-image-tag" "$work/tooling/bin/"
+echo 'runs: {}' >"$work/tooling/actions/build-dependency-image/action.yml"
+tag_script="$work/tooling/bin/dependency-image-tag"
+
+fail() {
+  echo "FAIL: $*" >&2
+  failures=$((failures + 1))
+}
+
+# A context shaped like presto-native-execution: COPY of a directory, of the
+# velox submodule's scripts, and of a single file.
+make_context() {
+  local ctx="$work/ctx"
+  rm -rf "$ctx"
+  mkdir -p "$ctx/scripts/dockerfiles" "$ctx/velox/scripts" "$ctx/CMake" "$ctx/presto_cpp"
+  cat >"$ctx/scripts/dockerfiles/dep.dockerfile" <<'DOCKERFILE'
+FROM quay.io/centos/centos:stream9
+ARG CUDA_VERSION
+COPY scripts /scripts
+  copy velox/scripts /velox/scripts
+COPY CMake/a.patch CMake/b.patch /patches
+RUN true
+DOCKERFILE
+  echo 'echo setup' >"$ctx/scripts/setup-centos.sh"
+  chmod +x "$ctx/scripts/setup-centos.sh"
+  echo 'echo velox' >"$ctx/velox/scripts/setup-centos9.sh"
+  echo a >"$ctx/CMake/a.patch"
+  echo b >"$ctx/CMake/b.patch"
+  echo 'int main() {}' >"$ctx/presto_cpp/main.cpp"
+  echo "$ctx"
+}
+
+tag() {
+  DOCKERFILE=scripts/dockerfiles/dep.dockerfile "$tag_script" "$ctx"
+}
+
+expect_changed() {
+  local what="$1" after
+  after="$(tag)"
+  [[ "$after" != "$base" ]] || fail "tag did not change after: $what"
+  base="$after"
+}
+
+expect_error() {
+  local what="$1" pattern="$2" err
+  if err="$(tag 2>&1)"; then
+    fail "expected an error for: $what"
+  elif [[ "$err" != *"$pattern"* ]]; then
+    fail "wrong error for $what: $err"
+  fi
+}
+
+ctx="$(make_context)"
+base="$(tag)"
+[[ "$base" =~ ^deps-[0-9a-f]{16}$ ]] || fail "bad tag format: $base"
+[[ "$(cd / && tag)" == "$base" ]] || fail "tag depends on the working directory"
+
+echo 'int main() { return 1; }' >"$ctx/presto_cpp/main.cpp"
+[[ "$(tag)" == "$base" ]] || fail "tag changed after editing a file that is not copied"
+
+echo 'echo velox 2' >"$ctx/velox/scripts/setup-centos9.sh"
+expect_changed "editing a velox script"
+echo c >"$ctx/CMake/b.patch"
+expect_changed "editing the second source of a multi-source COPY"
+echo new >"$ctx/scripts/setup-new.sh"
+expect_changed "adding a file to a copied directory"
+chmod +x "$ctx/scripts/setup-new.sh"
+expect_changed "making a copied file executable"
+echo '# comment' >>"$ctx/scripts/dockerfiles/dep.dockerfile"
+expect_changed "editing the dockerfile"
+ln -s setup-centos.sh "$ctx/scripts/setup-link.sh"
+expect_changed "adding a symlink to a copied directory"
+ln -sf setup-new.sh "$ctx/scripts/setup-link.sh"
+expect_changed "retargeting a symlink"
+echo 'runs: {using: composite}' >"$work/tooling/actions/build-dependency-image/action.yml"
+expect_changed "editing the build action"
+echo '# edited' >>"$tag_script"
+expect_changed "editing this script"
+echo '*.md' >"$ctx/.dockerignore"
+expect_changed "adding a .dockerignore"
+echo 'x' >"$ctx/scripts/dockerfiles/dep.dockerfile.dockerignore"
+expect_changed "adding a dockerfile-specific .dockerignore"
+
+ctx="$(make_context)"
+printf 'x\n' >"$ctx/scripts/bad"$'\n'"name"
+expect_error "a file name with a newline" "control characters"
+
+if (( EUID != 0 )); then
+  ctx="$(make_context)"
+  chmod 000 "$ctx/scripts/setup-centos.sh"
+  expect_error "an unreadable file" "cannot read"
+  chmod 644 "$ctx/scripts/setup-centos.sh"
+fi
+
+ctx="$(make_context)"
+rm -rf "$ctx/velox/scripts"/*
+expect_error "an empty velox submodule" "empty directory"
+rm -rf "$ctx/velox/scripts"
+expect_error "a missing velox submodule" "COPY source missing"
+ln -s /etc "$ctx/velox/scripts"
+expect_error "a symlinked COPY source" "symlinked COPY sources"
+
+ctx="$(make_context)"
+df="$ctx/scripts/dockerfiles/dep.dockerfile"
+{ echo '# syntax=docker/dockerfile:1'; cat "$df"; } >"$df.new" && mv "$df.new" "$df"
+expect_error "a syntax directive" "parser directives"
+ctx="$(make_context)"
+df="$ctx/scripts/dockerfiles/dep.dockerfile"
+{ echo '#escape=`'; cat "$df"; } >"$df.new" && mv "$df.new" "$df"
+expect_error "an escape directive" "parser directives"
+for directive in $'\xEF\xBB\xBF# syntax=evil/frontend' '//syntax=evil/frontend' '{"syntax": "evil/frontend"}' '  # check=skip=all'; do
+  ctx="$(make_context)"
+  df="$ctx/scripts/dockerfiles/dep.dockerfile"
+  { printf '%s\n' "$directive"; cat "$df"; } >"$df.new" && mv "$df.new" "$df"
+  expect_error "directive $(printf '%q' "$directive")" "parser directives"
+done
+
+while IFS='|' read -r line pattern; do
+  ctx="$(make_context)"
+  echo "$line" >>"$ctx/scripts/dockerfiles/dep.dockerfile"
+  expect_error "$line" "$pattern"
+done <<'CASES'
+ADD x.tar /x|ADD is not supported
+COPY --from=build /a /b|COPY flags are not supported
+COPY ["a", "/b"]|JSON-form COPY is not supported
+COPY scripts/*.sh /s|wildcard COPY sources are not supported
+COPY scripts|COPY needs a source and a destination
+COPY scripts \|multi-line COPY is not supported
+COPY /etc/hosts /x|must stay inside the context
+COPY scripts/../../x /x|must stay inside the context
+COPY -delete /x|starting with - are not supported
+CASES
+
+if (( failures > 0 )); then
+  echo "$failures test(s) failed" >&2
+  exit 1
+fi
+echo "dependency-image-tag: all tests passed"

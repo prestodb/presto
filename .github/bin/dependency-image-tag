@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+
+# Prints the dependency image tag, deps-<hash>, for a build context. The hash
+# covers every COPY source of the dockerfile (path, content, executable bit,
+# symlink target) and the build recipe: this script and the build action next
+# to it, which holds the build args. So it changes exactly when a rebuild
+# could produce a different image.
+#
+# Usage: dependency-image-tag [--list] [context-dir]
+#   context-dir  docker build context, default: presto-native-execution
+#   --list       print the hashed inputs instead of the tag
+# Env: DOCKERFILE, relative to the context.
+
+set -euo pipefail
+shopt -s extglob
+
+list=false
+if [[ "${1:-}" == "--list" ]]; then
+  list=true
+  shift
+fi
+tooling="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+recipe=("$tooling/bin/dependency-image-tag" "$tooling/actions/build-dependency-image/action.yml")
+context="${1:-$tooling/../presto-native-execution}"
+dockerfile="${DOCKERFILE:-scripts/dockerfiles/centos-dependency.dockerfile}"
+
+die() {
+  echo "dependency-image-tag: $*" >&2
+  exit 1
+}
+
+if command -v sha256sum >/dev/null; then
+  sha() { sha256sum | cut -d' ' -f1; }
+else
+  sha() { shasum -a 256 | cut -d' ' -f1; }
+fi
+
+recipe_lines=()
+for r in "${recipe[@]}"; do
+  h="$(sha <"$r")" || die "cannot read build recipe: $r"
+  recipe_lines+=("recipe ${r#"$tooling"/} $h")
+done
+
+cd "$context" || die "no context directory: $context"
+[[ -f "$dockerfile" ]] || die "no dockerfile: $context/$dockerfile"
+
+# Parser directives can swap in another BuildKit frontend or escape character,
+# which this parser can't follow. BuildKit also accepts them after a UTF-8 BOM,
+# with //, or as a leading JSON object.
+bom=$'\xEF\xBB\xBF'
+stripped="$(LC_ALL=C sed -e "1s/^$bom//" "$dockerfile")"
+if LC_ALL=C grep -qiE '^[[:space:]]*(#|//)[[:space:]]*(syntax|escape|check)[[:space:]]*=' <<<"$stripped" \
+  || [[ "$(head -n 1 <<<"$stripped")" == *([[:space:]])\{* ]]; then
+  die "parser directives (# syntax=, # escape=, # check=) are not supported: $dockerfile"
+fi
+
+# Sources of every COPY instruction. Forms the hash can't follow fail instead
+# of producing a tag that ignores an input.
+sources=()
+while read -r instr rest; do
+  [[ "$rest" != *\\ ]] || die "multi-line COPY is not supported: $instr $rest"
+  case "$(echo "$instr" | tr '[:lower:]' '[:upper:]')" in
+    ADD) die "ADD is not supported, use COPY: ADD $rest" ;;
+    COPY)
+      read -r -a args <<<"$rest"
+      [[ "${args[0]}" != --* ]] || die "COPY flags are not supported: COPY $rest"
+      [[ "${args[0]}" != \[* ]] || die "JSON-form COPY is not supported: COPY $rest"
+      (( ${#args[@]} >= 2 )) || die "COPY needs a source and a destination: COPY $rest"
+      sources+=("${args[@]:0:${#args[@]}-1}")
+      ;;
+  esac
+done < <(sed -e 's/^[[:space:]]*//' "$dockerfile" | grep -iE '^(COPY|ADD)[[:space:]]')
+
+(( ${#sources[@]} > 0 )) || die "no COPY instructions in $dockerfile"
+
+files=()
+for src in "${sources[@]}"; do
+  [[ "$src" != *[\*\?\[]* ]] || die "wildcard COPY sources are not supported: $src"
+  [[ "$src" != /* && "/$src/" != */../* ]] || die "COPY sources must stay inside the context: $src"
+  [[ "$src" != -* ]] || die "COPY sources starting with - are not supported: $src"
+  [[ ! -L "$src" ]] || die "symlinked COPY sources are not supported: $context/$src"
+  [[ -e "$src" ]] || die "COPY source missing (is the velox submodule checked out?): $context/$src"
+  if [[ -d "$src" ]]; then
+    count=0
+    while IFS= read -r -d '' f; do
+      files+=("${f#./}")
+      count=$((count + 1))
+    done < <(find "./$src" \( -type f -o -type l \) -print0)
+    (( count > 0 )) || die "COPY source is an empty directory (is the velox submodule checked out?): $context/$src"
+  else
+    files+=("$src")
+  fi
+done
+
+# docker build reads these to drop files from the context.
+for f in .dockerignore "$dockerfile.dockerignore"; do
+  [[ ! -e "$f" ]] || files+=("$f")
+done
+
+for f in "${files[@]}"; do
+  [[ "$f" != *[[:cntrl:]]* ]] || die "file names with control characters are not supported: $(printf '%q' "$f")"
+done
+
+inputs() {
+  printf '%s\n' "${recipe_lines[@]}"
+  h="$(sha <"$dockerfile")" || die "cannot read $dockerfile"
+  echo "dockerfile $dockerfile $h"
+  local sorted
+  sorted="$(printf '%s\n' "${files[@]}" | LC_ALL=C sort -u)"
+  while IFS= read -r f; do
+    # COPY keeps symlinks as links, so hash the target path, never its content.
+    if [[ -L "$f" ]]; then
+      echo "link $f $(readlink "$f")"
+      continue
+    fi
+    h="$(sha <"$f")" || die "cannot read $context/$f"
+    mode=644
+    [[ -x "$f" ]] && mode=755
+    echo "file $f $mode $h"
+  done <<<"$sorted"
+}
+
+listing="$(inputs)" || exit 1
+if $list; then
+  echo "$listing"
+else
+  echo "deps-$(sha <<<"$listing" | cut -c1-16)"
+fi
