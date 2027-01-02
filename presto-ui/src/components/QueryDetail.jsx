@@ -1214,11 +1214,11 @@ const QueryDetail = () => {
             );
 
             if (state.lastRender === null) {
-                $("#query").each((i, block) => {
+                $("#query-text").each((i, block) => {
                     hljs.highlightBlock(block);
                 });
 
-                $("#prepared-query").each((i, block) => {
+                $("#prepared-query-text").each((i, block) => {
                     hljs.highlightBlock(block);
                 });
             }
