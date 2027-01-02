@@ -201,6 +201,23 @@ When enabled, JSON objects are cast to ROW types by matching fields by name inst
 
 For more information and examples, see :ref:`functions/json:cast to json`.
 
+``experimental_deterministic_bounded_splits``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Type:** ``boolean``
+* **Default value:** ``false``
+
+This property is experimental. When ``true``, each part of a file that a scan reads goes to a fixed worker, chosen by hashing the file path and part index over the active workers. A worker's local cache then serves that part again in later queries. This applies only to splits that use ``SOFT_AFFINITY`` scheduling, for example Hive splits with ``hive.node-selection-strategy=SOFT_AFFINITY``. See :doc:`/cache/local` for how files are split into parts.
+
+The coordinator collects all splits of a scan before it schedules them. The bytes assigned to one worker are capped at the average bytes per worker plus the size of the largest part. A part whose worker is full goes to another worker. A part can therefore move to another worker when the workers change, or when a different scan changes the cap.
+
+Limitations:
+
+* A scan with more than 100,000 splits fails. Set this property to ``false`` for such a scan.
+* Grouped execution is not supported.
+* The node scheduler must not use network topology or the TTL resource-aware scheduling strategy.
+* The connector must provide a stable cache key for each split. The Hive connector does.
+
 Remote Function (RPC) Properties
 --------------------------------
 
