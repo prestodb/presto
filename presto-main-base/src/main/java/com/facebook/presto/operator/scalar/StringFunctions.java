@@ -292,9 +292,9 @@ public final class StringFunctions
         }
         while (foundInstances < instance);
 
-        // stringPositionFromStart function returns countCodePoints(string, 0, index) + 1 because it directly works on Slice and use indexOf function of Slice,
-        // Here we convert Slice to Utf8 string call lastIndexOf function of String to get index, hence directly return index+1
-        return index + 1;
+        // index is a position in UTF-16 code units; convert it to a position in code points,
+        // the same unit stringPositionFromStart returns
+        return stringUtf8.codePointCount(0, index) + 1;
     }
 
     @Description("suffix starting at given index")
