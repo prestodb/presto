@@ -26,9 +26,12 @@ namespace facebook::presto::expression {
 
 namespace {
 
-static const velox::expression::MakeFailExpr kMakeFailExpr =
+// Replaces an expression that fails to fold with a call to fail(), keeping the
+// tag of the expression that failed.
+static const velox::expression::MakeTaggedFailExpr kMakeFailExpr =
     [](const std::string& error,
-       const velox::TypePtr& type) -> velox::core::TypedExprPtr {
+       const velox::TypePtr& type,
+       std::string_view tag) -> velox::core::TypedExprPtr {
   return std::make_shared<velox::core::CastTypedExpr>(
       type,
       std::vector<velox::core::TypedExprPtr>{
@@ -40,7 +43,8 @@ static const velox::expression::MakeFailExpr kMakeFailExpr =
               fmt::format(
                   "{}fail",
                   SystemConfig::instance()->prestoDefaultNamespacePrefix()))},
-      false);
+      false,
+      std::string(tag));
 };
 
 // Tries to evaluate `expr`, irrespective of its determinism, to a constant
