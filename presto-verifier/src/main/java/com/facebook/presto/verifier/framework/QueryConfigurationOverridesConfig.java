@@ -15,6 +15,7 @@ package com.facebook.presto.verifier.framework;
 
 import com.facebook.airlift.configuration.Config;
 import com.facebook.airlift.configuration.ConfigDescription;
+import com.facebook.airlift.configuration.ConfigSecuritySensitive;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.base.Splitter;
@@ -90,6 +91,7 @@ public class QueryConfigurationOverridesConfig
 
     @ConfigDescription("Overrides the password for all the queries")
     @Config("password-override")
+    @ConfigSecuritySensitive
     public QueryConfigurationOverridesConfig setPasswordOverride(String passwordOverride)
     {
         this.passwordOverride = Optional.ofNullable(passwordOverride);

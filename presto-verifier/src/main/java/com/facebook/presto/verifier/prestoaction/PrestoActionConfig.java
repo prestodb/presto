@@ -15,6 +15,7 @@ package com.facebook.presto.verifier.prestoaction;
 
 import com.facebook.airlift.configuration.Config;
 import com.facebook.airlift.configuration.ConfigDescription;
+import com.facebook.airlift.configuration.ConfigSecuritySensitive;
 import com.facebook.airlift.units.Duration;
 import com.facebook.airlift.units.MinDuration;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -100,6 +101,7 @@ public class PrestoActionConfig
     }
 
     @Config("jdbc-url-parameters")
+    @ConfigSecuritySensitive
     public PrestoActionConfig setJdbcUrlParameters(String jdbcUrlParameters)
     {
         if (jdbcUrlParameters == null) {
