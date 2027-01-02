@@ -15,6 +15,9 @@ package com.facebook.presto.tests;
 
 import com.facebook.airlift.log.Logger;
 import org.bouncycastle.asn1.x500.X500Name;
+import org.bouncycastle.asn1.x509.Extension;
+import org.bouncycastle.asn1.x509.GeneralName;
+import org.bouncycastle.asn1.x509.GeneralNames;
 import org.bouncycastle.cert.X509CertificateHolder;
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
@@ -151,6 +154,11 @@ public class SslKeystoreManager
                 endDate,
                 issuer,
                 keyPair.getPublic());
+
+        // Clients that verify the host name connect to the test servers through localhost
+        certBuilder.addExtension(Extension.subjectAlternativeName, false, new GeneralNames(new GeneralName[] {
+                new GeneralName(GeneralName.dNSName, "localhost"),
+                new GeneralName(GeneralName.iPAddress, "127.0.0.1")}));
 
         X509CertificateHolder certHolder = certBuilder.build(contentSigner);
         return new JcaX509CertificateConverter()

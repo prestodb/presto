@@ -26,6 +26,7 @@ public class ThriftHiveMetastoreConfig
     private String keystorePassword;
     private File truststorePath;
     private String trustStorePassword;
+    private boolean verifyHostnames = true;
 
     @Config("hive.metastore.thrift.client.tls.enabled")
     @ConfigDescription("Enable TLS security for HMS")
@@ -92,5 +93,18 @@ public class ThriftHiveMetastoreConfig
     public String getTrustStorePassword()
     {
         return trustStorePassword;
+    }
+
+    @Config("hive.metastore.thrift.client.tls.verify-hostnames")
+    @ConfigDescription("Verify that the certificate of HMS is issued for its host name")
+    public ThriftHiveMetastoreConfig setVerifyHostnames(boolean verifyHostnames)
+    {
+        this.verifyHostnames = verifyHostnames;
+        return this;
+    }
+
+    public boolean isVerifyHostnames()
+    {
+        return verifyHostnames;
     }
 }
