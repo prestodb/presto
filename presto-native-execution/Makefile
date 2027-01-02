@@ -166,7 +166,9 @@ endif
 
 ifndef USE_CCACHE
 ifneq ($(shell which ccache), )
+CMAKE_FLAGS += -DCMAKE_C_COMPILER_LAUNCHER=ccache
 CMAKE_FLAGS += -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+CMAKE_FLAGS += -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache
 endif
 endif
 
